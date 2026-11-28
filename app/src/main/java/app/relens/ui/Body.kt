@@ -166,14 +166,17 @@ class Body(app: Application) : AndroidViewModel(app) {
     }
     /** The finder's glow, fed fast (~20 a second) from a tiny snapshot of the preview, while the camera screen is up. */
     private var glowJob: kotlinx.coroutines.Job? = null
+    private var glowN = 0
     fun startGlow() {
         if (glowJob?.isActive == true) return
         glowJob = viewModelScope.launch(kotlinx.coroutines.Dispatchers.Main) {
             while (true) {
-                if (!busy && parallax == null) finderView?.takeIf { it.isAvailable }?.getBitmap(48, 64)?.let { b ->
+                // the preview grabbed ~12 a second; the reflected world's tones dissolve ~25 a second
+                if (++glowN % 2 == 0 && !busy && parallax == null) finderView?.takeIf { it.isAvailable }?.getBitmap(48, 64)?.let { b ->
                     Chassis.sampleGlow(b, rig.framing.value?.crop ?: 1f); b.recycle()
                 }
-                kotlinx.coroutines.delay(80)            // ~12 a second (each grab reads the preview back from the GPU), blended smooth
+                Chassis.tick()
+                kotlinx.coroutines.delay(40)            // ~12 a second (each grab reads the preview back from the GPU), blended smooth
             }
         }
     }

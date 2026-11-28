@@ -1252,19 +1252,19 @@ private fun BrassLightSensor() {
                 val ty = (-0.55f * gy.coerceIn(-1f, 1f) - 0.05f).coerceIn(-0.75f, 0.75f)
                 sx += (tx - sx) * 0.12f; sy += (ty - sy) * 0.12f
                 val d = BrassLight.dir
-                if (kotlin.math.abs(d.x - sx) + kotlin.math.abs(d.y - sy) > 0.012f) BrassLight.dir = Offset(sx, sy)
+                if (kotlin.math.abs(d.x - sx) + kotlin.math.abs(d.y - sy) > 0.004f) BrassLight.dir = Offset(sx, sy)
                 // which way is up, for the world the metal reflects (kept when the phone lies flat)
                 val ux = e.values[0]; val uy = -e.values[1]; val ul = kotlin.math.hypot(ux, uy)
                 if (ul > 3f) {
                     upX += (ux / ul - upX) * 0.15f; upY += (uy / ul - upY) * 0.15f
                     val n = kotlin.math.hypot(upX, upY)
                     val nu = Offset(upX / n, upY / n); val ou = BrassLight.up
-                    if (kotlin.math.abs(nu.x - ou.x) + kotlin.math.abs(nu.y - ou.y) > 0.02f) BrassLight.up = nu
+                    if (kotlin.math.abs(nu.x - ou.x) + kotlin.math.abs(nu.y - ou.y) > 0.004f) BrassLight.up = nu   // small steps: it turns smoothly
                 }
             }
             override fun onAccuracyChanged(s: android.hardware.Sensor?, a: Int) {}
         }
-        if (sensor != null) sm.registerListener(listener, sensor, android.hardware.SensorManager.SENSOR_DELAY_UI)
+        if (sensor != null) sm.registerListener(listener, sensor, android.hardware.SensorManager.SENSOR_DELAY_GAME)
         onDispose { sm.unregisterListener(listener) }
     }
 }

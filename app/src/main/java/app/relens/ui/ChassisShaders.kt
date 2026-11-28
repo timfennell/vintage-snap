@@ -70,6 +70,15 @@ object Chassis {
     }
 
     private var darkRun = 0
+    private var tSky = floatArrayOf(0.62f, 0.66f, 0.72f); private var tHorizon = floatArrayOf(0.40f, 0.38f, 0.34f); private var tGround = floatArrayOf(0.30f, 0.25f, 0.20f)
+
+    /** Called often (~25 a second): eases the shown tones a small step toward the scene's, a smooth dissolve. */
+    fun tick() {
+        fun ease(old: FloatArray, t: FloatArray) = FloatArray(3) { old[it] + (t[it] - old[it]) * 0.08f }
+        fun moved(a: FloatArray, b: FloatArray) = (0..2).sumOf { kotlin.math.abs(a[it] - b[it]).toDouble() } > 0.002
+        val ns = ease(sky, tSky); val nm = ease(horizon, tHorizon); val ng = ease(ground, tGround)
+        if (moved(ns, sky) || moved(nm, horizon) || moved(ng, ground)) { sky = ns; horizon = nm; ground = ng }
+    }
     fun sample(bmp: android.graphics.Bitmap) {
         val w = bmp.width; val h = bmp.height
         if (w < 4 || h < 4) return
@@ -93,10 +102,8 @@ object Chassis {
         val lum = (s.sum() + m.sum() + gr.sum()) / 9f
         val was = (sky.sum() + horizon.sum() + ground.sum()) / 9f
         if (lum < 0.04f || lum < was * 0.4f) { if (++darkRun < 6) return } else darkRun = 0
-        fun ease(old: FloatArray, new: FloatArray) = FloatArray(3) { old[it] + (new[it] - old[it]) * 0.25f }
-        fun far(a: FloatArray, b: FloatArray) = (0..2).sumOf { kotlin.math.abs(a[it] - b[it]).toDouble() } > 0.03
-        val ns = ease(sky, s); val nm = ease(horizon, m); val ng = ease(ground, gr)
-        if (far(ns, sky) || far(nm, horizon) || far(ng, ground)) { sky = ns; horizon = nm; ground = ng }
+        // the new scene becomes the target; [tick] dissolves the shown tones toward it
+        tSky = s; tHorizon = m; tGround = gr
     }
 
     /** Sets the shared environment's uniforms on [sh] (read in a draw scope: redraws follow the light and the scene). */
