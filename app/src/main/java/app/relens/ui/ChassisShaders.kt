@@ -294,11 +294,14 @@ half4 main(float2 fragCoord) {
     float3 N = normalize(float3(sin(theta) * 0.85, ny, cos(theta)));
     float apexDist = 1.0;
     float grooveAO = 1.0;
+    float3 nPlain = N;
+    float knPitch = 1000.0;                                    // the knurl's spacing along the ring, arc px
     if (uKnurled > 0.5 && v > 0.74 && v < 0.96) {
         float gripV = (v - 0.74) / 0.22;
         float cellSize = (h * 0.22) * 0.5;
         float edge = uPx / 0.11;
         int kind = int(uKnurlKind + 0.5);
+        knPitch = kind == 1 ? cellSize : kind == 2 ? cellSize * 0.35 : kind == 3 ? cellSize * 1.4 : kind == 4 ? cellSize * 0.45 : cellSize * 0.9;
         if (kind == 1) {                                                   // pyramid studs, staggered
             float row = floor(gripV * 2.0);
             float2 g = float2(arcX / cellSize + 0.5 * row, gripV * 2.0);
@@ -336,6 +339,13 @@ half4 main(float2 fragCoord) {
     float hair = eNoise(float2(sp.x * 0.012, sp.y * 1.6)) - 0.5;                 // long, along the ring
     float deep = smoothstep(0.985, 1.0, eNoise(float2(sp.x * 0.004 + uSeed, sp.y * 0.9)));
     N = normalize(N + float3(peel * 0.018, peel * 0.018 + hair * 0.03, 0.0));
+    // ridges narrower than a few screen pixels (the cylinder foreshortens toward its sides) fade
+    // to their average shade: no moire
+    float pitchPx = knPitch * max(cylFade, 0.06);
+    float knDetail = smoothstep(2.5, 6.0, pitchPx);
+    N = normalize(mix(nPlain, N, knDetail));
+    grooveAO = mix(0.70, grooveAO, knDetail);
+    apexDist = mix(1.0, apexDist, knDetail);
     // where it wears: the rims, the stud tips, unevenly round the ring
     float rimWear = smoothstep(0.025, 0.0, v) + smoothstep(0.975, 1.0, v);
     float tipWear = smoothstep(0.42, 0.05, apexDist) * uKnurled;
