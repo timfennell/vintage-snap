@@ -99,3 +99,10 @@ phones. `docs/PLAN.md` holds the design notes.
 - [ARCore](https://developers.google.com/ar) (Google APIs Terms of Service).
 - [Jost](https://github.com/indestructible-type/Jost) by indestructible type*
   (SIL Open Font License, `licenses/Jost-OFL.txt`), in place of Futura.
+
+## iOS (beta)
+
+The iPhone version lives in [`ios/`](ios/): the same camera, lenses, films and developer in
+Swift, SwiftUI and Metal, with LiDAR depth on the Pro iPhones. Builds are unsigned `.ipa`
+files on the releases page (tagged `ios-v…`), to sideload with AltStore, SideStore or
+Sideloadly using your own Apple ID; see [`ios/README.md`](ios/README.md).
