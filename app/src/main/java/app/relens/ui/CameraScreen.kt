@@ -1493,7 +1493,7 @@ private fun FilmPlaneMark() {
 @Composable
 private fun IsoDrum(ei: Float) {
     val window = remember { if (android.os.Build.VERSION.SDK_INT >= 33) android.graphics.RuntimeShader(GLASS_WINDOW_AGSL) else null }
-    val speeds = remember { listOf(6, 12, 25, 50, 64, 100, 125, 160, 200, 250, 320, 400, 500, 640, 800, 1000, 1250, 1600, 3200, 6400, 12800) }
+    val speeds = remember { listOf(6, 12, 20, 25, 40, 50, 64, 80, 100, 125, 160, 200, 250, 320, 400, 500, 640, 800, 1000, 1250, 1600, 3200, 6400, 12800) }
     val idx = speeds.indices.minByOrNull { kotlin.math.abs(kotlin.math.ln(speeds[it].toFloat()) - kotlin.math.ln(maxOf(ei, 1f))) } ?: 0
     val roll by animateFloatAsState(idx.toFloat(), androidx.compose.animation.core.spring(dampingRatio = 0.75f, stiffness = 220f), label = "iso")
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
