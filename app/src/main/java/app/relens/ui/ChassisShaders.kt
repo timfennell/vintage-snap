@@ -301,7 +301,7 @@ half4 main(float2 fragCoord) {
         float cellSize = (h * 0.22) * 0.5;
         float edge = uPx / 0.11;
         int kind = int(uKnurlKind + 0.5);
-        knPitch = kind == 1 ? cellSize : kind == 2 ? cellSize * 0.35 : kind == 3 ? cellSize * 1.4 : kind == 4 ? cellSize * 0.45 : cellSize * 0.9;
+        knPitch = kind == 1 ? cellSize : kind == 2 ? cellSize * 0.62 : kind == 3 ? cellSize * 1.4 : kind == 4 ? cellSize * 0.80 : cellSize * 0.9;
         if (kind == 1) {                                                   // pyramid studs, staggered
             float row = floor(gripV * 2.0);
             float2 g = float2(arcX / cellSize + 0.5 * row, gripV * 2.0);
@@ -312,7 +312,7 @@ half4 main(float2 fragCoord) {
             float crease = smoothstep(0.0, edge * 2.0, abs(abs(cell.x) - abs(cell.y)));
             N = normalize(N + float3(facet * crease, 0.0));
         } else if (kind == 2 || kind == 5) {                              // straight ribs (fine metal / coarse moulded)
-            float pitch = kind == 2 ? cellSize * 0.35 : cellSize * 0.9;
+            float pitch = kind == 2 ? cellSize * 0.62 : cellSize * 0.9;
             float c = fract(arcX / pitch) - 0.5;
             apexDist = abs(c) * 2.0;
             grooveAO = mix(1.0, kind == 2 ? 0.35 : 0.55, smoothstep(0.6, 1.0, apexDist));
@@ -324,7 +324,7 @@ half4 main(float2 fragCoord) {
             grooveAO = mix(1.0, 0.45, smoothstep(0.55, 1.0, abs(c) * 2.0));
             N = normalize(N + float3(sin(c * 6.2832) * 0.7, 0.0, 0.0));
         } else if (kind == 4) {                                           // diamond (crossed) knurl
-            float pitch = cellSize * 0.45;
+            float pitch = cellSize * 0.80;
             float2 g = float2((arcX + gripV * h * 0.22) / pitch, (arcX - gripV * h * 0.22) / pitch);
             float2 cell = fract(g) - 0.5;
             apexDist = max(abs(cell.x), abs(cell.y)) * 2.0;
@@ -342,7 +342,7 @@ half4 main(float2 fragCoord) {
     // ridges narrower than a few screen pixels (the cylinder foreshortens toward its sides) fade
     // to their average shade: no moire
     float pitchPx = knPitch * max(cylFade, 0.06);
-    float knDetail = smoothstep(2.5, 6.0, pitchPx);
+    float knDetail = smoothstep(3.5, 8.0, pitchPx);
     N = normalize(mix(nPlain, N, knDetail));
     grooveAO = mix(0.70, grooveAO, knDetail);
     apexDist = mix(1.0, apexDist, knDetail);
