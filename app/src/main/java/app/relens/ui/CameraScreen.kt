@@ -1336,6 +1336,7 @@ private fun ParallaxSlide(on: Boolean, onToggle: () -> Unit) {
     val sdk33 = android.os.Build.VERSION.SDK_INT >= 33
     val slide = remember { if (sdk33) android.graphics.RuntimeShader(SLIDE_V_AGSL) else null }
     val led = remember { if (sdk33) android.graphics.RuntimeShader(FLUSH_LED_AGSL) else null }
+    val sphere = remember { if (sdk33) android.graphics.RuntimeShader(SPHERE_BUTTON_AGSL) else null }
     val knob by animateFloatAsState(if (on) 1f else -1f, androidx.compose.animation.core.spring(dampingRatio = 0.6f, stiffness = 600f), label = "slide")
     val lit by animateFloatAsState(if (on) 1f else 0f, androidx.compose.animation.core.tween(180), label = "led")
     Column(Modifier.fillMaxSize().clickable(onClick = onToggle), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
@@ -1363,9 +1364,19 @@ private fun ParallaxSlide(on: Boolean, onToggle: () -> Unit) {
                     slide.setFloatUniform("uLightDir", -l.y, l.x)
                     slide.setFloatUniform("iResolution", size.width, size.height)
                     slide.setFloatUniform("uPx", 2f / size.width)
-                    slide.setFloatUniform("uKnob", knob)
+                    slide.setFloatUniform("uKnob", 50f)          // (its ball is drawn upright on top, as the DOF button's)
                     drawRect(androidx.compose.ui.graphics.ShaderBrush(slide))
                 } else drawRoundRect(Color(0xFF0A0A0A), cornerRadius = androidx.compose.ui.geometry.CornerRadius(size.width / 2))
+            }
+            // the ball, the very same polished steel sphere as DOF's, riding the slot (9.4 dp each way)
+            Canvas(Modifier.offset(x = 9.4.dp * knob).size(18.dp)) {
+                if (sphere != null) {
+                    Chassis.bind(sphere)
+                    sphere.setFloatUniform("iResolution", size.width, size.height)
+                    sphere.setFloatUniform("uPx", 2f / size.minDimension)
+                    sphere.setFloatUniform("uPressed", 0f)
+                    drawRect(androidx.compose.ui.graphics.ShaderBrush(sphere))
+                } else drawCircle(Color(0xFFBFC4C9), size.minDimension / 2)
             }
         }
     }
