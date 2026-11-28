@@ -426,6 +426,7 @@ fun CameraScreen(body: Body, haptics: Haptics, openBag: () -> Unit, openFilm: ()
  */
 @Composable
 private fun Finder(body: Body, crop: Float, modifier: Modifier) {
+    val aspect by body.rig.previewAspect.collectAsState()
     androidx.compose.ui.viewinterop.AndroidView(
         modifier = modifier,
         factory = { ctx ->
@@ -444,16 +445,18 @@ private fun Finder(body: Body, crop: Float, modifier: Modifier) {
                 }
             }
         },
-        update = { tv -> tv.tag = crop; applyCrop(tv) },
+        update = { tv -> tv.tag = crop to aspect; applyCrop(tv) },
     )
 }
 
 /** Enlarges the upright 3:4 picture so the lens's crop fills the 2:3 view, about its centre. */
 private fun applyCrop(tv: android.view.TextureView) {
-    val crop = tv.tag as? Float ?: return
+    @Suppress("UNCHECKED_CAST") val (crop, aspect) = tv.tag as? Pair<Float, Float> ?: return
     if (tv.width == 0 || tv.height == 0) return
     val m = android.graphics.Matrix()
-    m.setScale(9f / 8f * crop, crop, tv.width / 2f, tv.height / 2f)
+    // the buffer (upright, aspect long/short) is stretched to fill the view: undo it, then the crop
+    val viewAspect = tv.height.toFloat() / maxOf(tv.width, 1)
+    m.setScale(viewAspect / aspect * crop, crop, tv.width / 2f, tv.height / 2f)
     tv.setTransform(m)
 }
 
@@ -1292,11 +1295,16 @@ private val parallaxLabelHeight = 7.dp
 
 /** One soft shadow under a round control on the leather, falling away from the light. */
 private fun androidx.compose.ui.graphics.drawscope.DrawScope.deckShadow(scale: Float = 1f) {
+    // a contact shadow tight under the edge, and a wide soft one cast away from the light,
+    // both falling off smoothly (not a disc with a fuzzy rim)
     val l = BrassLight.dir
-    val off = Offset(-l.x * 5.dp.toPx(), -l.y * 5.dp.toPx() + 3.dp.toPx())
     val r = size.minDimension / 2 * scale
-    drawCircle(Brush.radialGradient(0.70f to Color.Black.copy(alpha = 0.62f), 1f to Color.Transparent, center = center + off, radius = r * 1.18f),
-        r * 1.18f, center + off)
+    val near = center + Offset(-l.x * 1.dp.toPx(), -l.y * 1.dp.toPx() + 1.dp.toPx())
+    drawCircle(Brush.radialGradient(0.80f to Color.Black.copy(alpha = 0.22f), 0.92f to Color.Black.copy(alpha = 0.10f), 1.08f to Color.Transparent,
+        center = near, radius = r * 1.08f), r * 1.08f, near)
+    val far = center + Offset(-l.x * 4.dp.toPx(), -l.y * 4.dp.toPx() + 3.dp.toPx())
+    drawCircle(Brush.radialGradient(0f to Color.Black.copy(alpha = 0.10f), 0.6f to Color.Black.copy(alpha = 0.07f), 0.85f to Color.Black.copy(alpha = 0.03f), 1f to Color.Transparent,
+        center = far, radius = r * 1.55f), r * 1.55f, far)
 }
 
 /** A label for the deck: engraved into the steel and filled black (all one size and baseline). */
@@ -1324,7 +1332,7 @@ private fun ParallaxSlide(on: Boolean, onToggle: () -> Unit) {
     val lit by animateFloatAsState(if (on) 1f else 0f, androidx.compose.animation.core.tween(180), label = "led")
     Column(Modifier.fillMaxSize().clickable(onClick = onToggle), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
         Canvas(Modifier.size(10.dp)) {
-            if (lit > 0f) drawCircle(Brush.radialGradient(listOf(Color(0xFF40FF90).copy(alpha = 0.45f * lit), Color.Transparent), radius = size.minDimension * 1.6f), size.minDimension * 1.6f)
+            if (lit > 0f) drawCircle(Brush.radialGradient(0f to Color(0xFF3CE07A).copy(alpha = 0.22f * lit), 0.5f to Color(0xFF3CE07A).copy(alpha = 0.06f * lit), 1f to Color.Transparent, radius = size.minDimension * 1.4f), size.minDimension * 1.4f)
             if (led != null) {
                 Chassis.bind(led)
                 led.setFloatUniform("iResolution", size.width, size.height)
@@ -1343,8 +1351,8 @@ private fun ParallaxSlide(on: Boolean, onToggle: () -> Unit) {
                     // the shader is drawn turned a quarter clockwise: give it the world's up and the
                     // light turned back the other way, so the ball reflects the same world as the rest
                     val u = BrassLight.up; val l = BrassLight.dir
-                    slide.setFloatUniform("uUp", u.y, -u.x)
-                    slide.setFloatUniform("uLightDir", l.y, -l.x)
+                    slide.setFloatUniform("uUp", -u.y, u.x)
+                    slide.setFloatUniform("uLightDir", -l.y, l.x)
                     slide.setFloatUniform("iResolution", size.width, size.height)
                     slide.setFloatUniform("uPx", 2f / size.width)
                     slide.setFloatUniform("uKnob", knob)

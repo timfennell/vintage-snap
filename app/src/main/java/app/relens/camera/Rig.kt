@@ -310,6 +310,7 @@ class Rig(private val context: Context) {
             characteristics = cm.getCameraCharacteristics(cam.id)
             val ps = previewSize(cam)
             tex.setDefaultBufferSize(ps.width, ps.height)
+            _previewAspect.value = maxOf(ps.width, ps.height).toFloat() / minOf(ps.width, ps.height)
             preview = Surface(tex)
             jpegReader = ImageReader.newInstance(cam.pixels.width, cam.pixels.height, ImageFormat.JPEG, 2)
             if (cam.raw) {
@@ -519,6 +520,10 @@ class Rig(private val context: Context) {
     }
 
     /** Autofocus again (collimating: the ring is an input, not the lens). */
+    /** The preview buffer's long side over its short (4:3 = 1.333): the finder corrects its stretch by it. */
+    private val _previewAspect = kotlinx.coroutines.flow.MutableStateFlow(4f / 3f)
+    val previewAspect: kotlinx.coroutines.flow.StateFlow<Float> = _previewAspect
+
     fun manualFocusOff() = handler.post { manualD = null; repeat() }
 
     /**

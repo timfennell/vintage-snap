@@ -103,31 +103,62 @@ object RawMerge {
                 val v = sad(refB, exB, bw, bh, sx, sy, 6, 60); if (v < best) { best = v; fx = sx; fy = sy }
             }
             val ox = 2 * fx; val oy = 2 * fy                       // even: the colour pattern stays in register
-            // tile by tile: in, unless it disagrees beyond its noise (it moved there)
-            var kept = 0; var tiles = 0
-            for (ty in 0 until h step tile) for (tx in 0 until w step tile) {
-                tiles++
-                val tx1 = minOf(tx + tile, w); val ty1 = minOf(ty + tile, h)
-                val inside = tx + ox >= 0 && ty + oy >= 0 && tx1 + ox <= w && ty1 + oy <= h
+            // tile by tile: how well it agrees with the first frame (1 agrees .. 0 moved there)
+            val tx = (w + tile - 1) / tile; val ty = (h + tile - 1) / tile
+            val wt = FloatArray(tx * ty)
+            var kept = 0
+            for (j in 0 until ty) for (i in 0 until tx) {
+                val x0 = i * tile; val y0 = j * tile
+                val x1 = minOf(x0 + tile, w); val y1 = minOf(y0 + tile, h)
+                val inside = x0 + ox >= 0 && y0 + oy >= 0 && x1 + ox <= w && y1 + oy <= h
                 var d = 0f; var m = 0f; var n = 0
-                if (inside) for (y in ty / 2 until ty1 / 2) for (x in tx / 2 until tx1 / 2) {
+                if (inside) for (y in y0 / 2 until y1 / 2) for (x in x0 / 2 until x1 / 2) {
                     d += abs(refB[y * bw + x] - exB[(y + fy) * bw + (x + fx)]); m += refB[y * bw + x]; n++
                 }
                 val meanD = if (n > 0) d / n else Float.MAX_VALUE
                 val meanL = if (n > 0) m / n else 0f
                 // shot noise grows with the light (~sqrt), plus a floor; four photosites are binned
                 val allowed = 3f * kotlin.math.sqrt(maxOf(meanL, 0f) * 2f) + 0.004f * range * 4f + 0.04f * meanL
-                val take = inside && meanD <= allowed
-                if (take) kept++
-                for (y in ty until minOf(ty + tile, h)) {
-                    val row = y * w
-                    for (x in tx until minOf(tx + tile, w)) {
-                        sum[row + x] += if (take) (ex[(y + oy) * w + (x + ox)].toInt() and 0xFFFF) else (ref[row + x].toInt() and 0xFFFF)
-                    }
+                // soft: fully in below 70% of the allowance, out above it
+                val v = if (!inside) 0f else ((allowed - meanD) / (allowed * 0.3f)).coerceIn(0f, 1f)
+                wt[j * tx + i] = v
+                if (v > 0.5f) kept++
+            }
+            val tiles = tx * ty
+            // the subject moved through much of the frame: leave this frame out entirely
+            if (kept < tiles * 0.85f) {
+                Trace.i("raw merge: frame ${k + 2} left out (only %d of %d tiles agree: movement)".format(kept, tiles))
+                continue
+            }
+            // a tile that disagrees takes its neighbours' doubt too (no lone merged tile beside a moving edge)
+            val wm = FloatArray(tx * ty) { idx ->
+                val i = idx % tx; val j = idx / tx
+                var mn = wt[idx]
+                for (dj in -1..1) for (di in -1..1) { val ii = i + di; val jj = j + dj
+                    if (ii in 0 until tx && jj in 0 until ty) mn = minOf(mn, wt[jj * tx + ii] + 0.5f) }
+                minOf(mn, wt[idx])
+            }
+            // blended photosite by photosite, the tile weights interpolated between tile centres:
+            // no block edges where merged meets single
+            for (y in 0 until h) {
+                val gy = ((y + 0.5f) / tile - 0.5f).coerceIn(0f, (ty - 1).toFloat())
+                val j0 = gy.toInt().coerceAtMost(ty - 1); val j1 = minOf(j0 + 1, ty - 1); val fyw = gy - j0
+                val row = y * w
+                val sy = y + oy
+                for (x in 0 until w) {
+                    val gx = ((x + 0.5f) / tile - 0.5f).coerceIn(0f, (tx - 1).toFloat())
+                    val i0 = gx.toInt().coerceAtMost(tx - 1); val i1 = minOf(i0 + 1, tx - 1); val fxw = gx - i0
+                    val a0 = wm[j0 * tx + i0] + (wm[j0 * tx + i1] - wm[j0 * tx + i0]) * fxw
+                    val a1 = wm[j1 * tx + i0] + (wm[j1 * tx + i1] - wm[j1 * tx + i0]) * fxw
+                    val wgt = a0 + (a1 - a0) * fyw
+                    val r = ref[row + x].toInt() and 0xFFFF
+                    val sx = x + ox
+                    val e = if (wgt > 0f && sx in 0 until w && sy in 0 until h) ex[sy * w + sx].toInt() and 0xFFFF else r
+                    sum[row + x] += (r + (e - r) * wgt + 0.5f).toInt()
                 }
             }
+            Trace.i("raw merge: frame ${k + 2} shifted %d,%d photosites, %d of %d tiles agree".format(ox, oy, kept, tiles))
             used++
-            Trace.i("raw merge: frame ${k + 2} shifted %d,%d photosites, %d of %d tiles kept".format(ox, oy, kept, tiles))
         }
         // Back to 16 bits: the sum as it is when it fits (levels scaled), else the mean.
         val keepSum = white * used <= 65535f

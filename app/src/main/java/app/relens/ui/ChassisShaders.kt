@@ -147,7 +147,7 @@ half3 evalEnvironment(float3 N, float roughness) {
     half3 skyT = half3(uSkyTone); half3 horT = half3(uHorizonTone); half3 gndT = half3(uGroundTone);
     // the sky: deeper blue overhead, paler down to the haze; clouds drifting across
     half3 skyCol = mix(half3(0.72, 0.80, 0.90), half3(0.36, 0.52, 0.78), smoothstep(0.0, 0.8, el));
-    skyCol = mix(skyCol, skyT * 1.1, 0.35);
+    skyCol = mix(skyCol, skyT * 1.1, 0.60);
     float cl = 0.7 * eNoise(float2(az * 1.3, el * 2.6 + 1.7)) + 0.3 * eNoise(float2(az * 2.6, el * 5.2 + 4.1));
     float cloud = smoothstep(0.42, 0.85, cl) * smoothstep(0.02, 0.25, el);
     skyCol = mix(skyCol, half3(0.97, 0.96, 0.93), cloud * (0.35 + 0.65 * detail));
@@ -155,7 +155,7 @@ half3 evalEnvironment(float3 N, float roughness) {
     // the tree line: an uneven canopy along the horizon
     float canopy = 0.04 + 0.09 * eNoise(float2(az * 3.5, 3.1));
     float tree = smoothstep(canopy + soft, canopy - soft, el) * smoothstep(-0.06, 0.0, el + soft * 0.5);
-    half3 treeCol = mix(half3(0.08, 0.13, 0.08), horT * 0.45, 0.35) * (0.85 + 0.3 * eNoise(float2(az * 8.0, el * 10.0)) * detail);
+    half3 treeCol = mix(half3(0.08, 0.13, 0.08), horT * 0.55, 0.60) * (0.85 + 0.3 * eNoise(float2(az * 8.0, el * 10.0)) * detail);
     // water: a band below the horizon mirroring the sky, broken by ripples
     float wv = smoothstep(0.0, -soft, el) * smoothstep(-0.34, -0.18, el);
     float ripple = eNoise(float2(az * 2.0, el * 20.0)) * detail;
@@ -164,7 +164,7 @@ half3 evalEnvironment(float3 N, float roughness) {
     // nearer ground: grass and earth
     float gr = eNoise(float2(az * 2.0, el * 3.5));
     half3 grass = mix(half3(0.20, 0.27, 0.12), half3(0.36, 0.30, 0.18), gr);
-    grass = mix(grass, gndT * 0.8, 0.35);
+    grass = mix(grass, gndT * 0.8, 0.60);
     half3 env = mix(mix(grass, waterCol, wv), skyCol, smoothstep(-soft, soft, el));
     env = mix(env, treeCol, tree);
     // blur for rough metal: everything drifts toward the scene's average
@@ -912,19 +912,32 @@ uniform float2 iResolution;
 uniform float uPx;
 uniform float uLit;
 
+// A small lens set flush in the steel: a thin polished bezel, a slightly domed clear-green
+// lens with the die glowing inside it (a soft hot core below the surface, colour falling off
+// toward the rim), the lens's own reflections of the world on top and a crisp glint.
 half4 main(float2 p) {
     float2 uv = (p / iResolution) * 2.0 - 1.0;
     float r = length(uv);
     if (r > 1.0 + uPx) return half4(0.0);
+    float2 dir = uv / max(r, 1e-4);
     half3 col;
-    if (r > 0.82) col = half3(0.02);                                     // the seam in the steel
-    else {
-        float gr = r / 0.82;
-        // unlit: the lens's own dark green, a little lighter at its middle
-        half3 body = mix(half3(0.05, 0.19, 0.09) * (1.0 - 0.35 * gr), half3(0.12, 0.95, 0.45), uLit * (1.0 - gr * 0.5));
-        body += half3(0.6, 1.0, 0.75) * uLit * smoothstep(0.45, 0.0, gr) * 0.5;
-        half3 refl = evalEnvironment(float3(0.0, 0.0, 1.0), 0.04);
-        col = body + refl * 0.06 * (1.0 - uLit * 0.8);
+    if (r > 0.80) {
+        float t = (r - 0.80) / 0.20;
+        col = toMetal(evalEnvironment(normalize(float3(dir * (t - 0.5) * 1.2, 0.8)), 0.08)) * (r < 0.83 ? 0.25 : 0.9);
+    } else {
+        float gr = r / 0.80;
+        float gz = sqrt(max(1.0 - gr * gr * 0.5, 0.0));
+        float3 N = normalize(float3(uv / 0.80 * 0.5, gz));
+        // the lens body: deep green glass, unlit; lit, light scattering in it from the die
+        half3 glass = half3(0.035, 0.12, 0.06) * (1.0 - 0.4 * gr);
+        float core = exp(-gr * gr * 5.0);
+        half3 glow = half3(0.10, 0.62, 0.26) * (0.35 + 0.65 * core) + half3(0.55, 0.95, 0.65) * core * core * 0.35;
+        col = mix(glass, glow, uLit);
+        // the domed surface's reflection and glint
+        float fres = 0.04 + 0.4 * pow(gr, 4.0);
+        col += evalEnvironment(N, 0.05) * fres * 0.5;
+        float3 L = normalize(float3(uLightDir * 1.1, 0.65));
+        col += half3(1.0) * pow(max(dot(reflect(float3(0.0, 0.0, -1.0), N), L), 0.0), 220.0) * 0.6;
     }
     float a = smoothstep(1.0 + uPx, 1.0 - uPx, r);
     return half4(col * a, a);
