@@ -1417,9 +1417,19 @@ private fun WaistLevelViewer(last: DarkroomEntry?, onOpen: () -> Unit) {
 private fun DofButton(held: Boolean, onHeld: (Boolean) -> Unit) {
     val shader = remember { if (android.os.Build.VERSION.SDK_INT >= 33) android.graphics.RuntimeShader(SPHERE_BUTTON_AGSL) else null }
     val press by animateFloatAsState(if (held) 1f else 0f, label = "dofpress")
+    val inset = remember { if (android.os.Build.VERSION.SDK_INT >= 33) android.graphics.RuntimeShader(ROUND_INSET_AGSL) else null }
+    // the same bevelled inset as the parallax slide's slot, round, the ball sitting in it
+    Box(contentAlignment = Alignment.Center) {
+    Canvas(Modifier.size(24.dp)) {
+        if (inset != null) {
+            Chassis.bind(inset)
+            inset.setFloatUniform("iResolution", size.width, size.height)
+            inset.setFloatUniform("uPx", 2f / size.minDimension)
+            drawRect(androidx.compose.ui.graphics.ShaderBrush(inset))
+        } else drawCircle(Color(0xFF0A0A0A), size.minDimension * 0.47f)
+    }
     Canvas(Modifier.size(18.dp).scale(1f - 0.06f * press)
         .pointerInput(Unit) { detectTapGestures(onPress = { onHeld(true); tryAwaitRelease(); onHeld(false) }) }) {
-        deckShadow()
         if (shader != null) {
             Chassis.bind(shader)
             shader.setFloatUniform("iResolution", size.width, size.height)
@@ -1427,6 +1437,7 @@ private fun DofButton(held: Boolean, onHeld: (Boolean) -> Unit) {
             shader.setFloatUniform("uPressed", press)
             drawRect(androidx.compose.ui.graphics.ShaderBrush(shader))
         } else drawCircle(Color(0xFF0C0C0C), size.minDimension / 2)
+    }
     }
 }
 

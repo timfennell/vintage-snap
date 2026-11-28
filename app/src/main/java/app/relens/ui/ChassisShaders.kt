@@ -900,7 +900,13 @@ half4 main(float2 p) {
         col = toMetal(evalEnvironment(normalize(float3(-g * (1.0 - t) * 0.9, 0.6)), 0.10));
         a = smoothstep(0.14 + uPx, 0.14 - uPx, slot);
     } else {
-        col = half3(0.012, 0.012, 0.013) * (1.0 + 2.0 * smoothstep(-0.25, 0.0, slot));     // the slot's depth
+        // the well's floor: black anodised metal, fine grain and faint streaks, a soft sheen of the world
+        float2 q = p * 0.45;
+        float grain = eNoise(q * 1.7) * 0.6 + eNoise(q * 4.3) * 0.4;
+        float streak = eNoise(float2(q.x * 0.08, q.y * 2.5));
+        float3 Nw = normalize(float3((grain - 0.5) * 0.25, (streak - 0.5) * 0.18, 1.0));
+        half3 e = evalEnvironment(Nw, 0.45);
+        col = (half3(0.055, 0.056, 0.060) + e * e * 0.16) * (0.70 + 0.60 * grain) * (0.60 + 0.40 * smoothstep(-0.30, 0.0, slot)) + half3(0.04) * streak * streak;
     }
     // the knob
     float travel = hh - 0.08 - 0.80;      // the ball rolls end to end inside the pill
@@ -1023,6 +1029,34 @@ half4 main(float2 p) {
     if (r > 1.0 + uPx) return half4(0.0);
     half3 col = sphere(uv) * (1.0 - 0.15 * uPressed);
     float a = smoothstep(1.0 + uPx, 1.0 - uPx, r);
+    return half4(col * a, a);
+}
+"""
+
+/** A round inset cut into the steel, as the slide's slot but a circle: a dark well inside a chamfered lip. */
+const val ROUND_INSET_AGSL = ENV_CORE + """
+uniform float2 iResolution;
+uniform float uPx;
+half4 main(float2 p) {
+    float2 uv = (p / iResolution) * 2.0 - 1.0;
+    float r = length(uv);
+    float slot = r - 0.80;                                   // (the slide's slot: half-width 0.80, lip 0.14)
+    if (slot > 0.14 + uPx) return half4(0.0);
+    half3 col; float a = 1.0;
+    if (slot > 0.0) {
+        float t = slot / 0.14;
+        float2 g = uv / max(r, 1e-4);
+        col = toMetal(evalEnvironment(normalize(float3(-g * (1.0 - t) * 0.9, 0.6)), 0.10));
+        a = smoothstep(0.14 + uPx, 0.14 - uPx, slot);
+    } else {
+        // the well's floor: black anodised metal, fine grain and faint streaks, a soft sheen of the world
+        float2 q = p * 0.45;
+        float grain = eNoise(q * 1.7) * 0.6 + eNoise(q * 4.3) * 0.4;
+        float streak = eNoise(float2(q.x * 0.08, q.y * 2.5));
+        float3 Nw = normalize(float3((grain - 0.5) * 0.25, (streak - 0.5) * 0.18, 1.0));
+        half3 e = evalEnvironment(Nw, 0.45);
+        col = (half3(0.055, 0.056, 0.060) + e * e * 0.16) * (0.70 + 0.60 * grain) * (0.60 + 0.40 * smoothstep(-0.30, 0.0, slot)) + half3(0.04) * streak * streak;
+    }
     return half4(col * a, a);
 }
 """
