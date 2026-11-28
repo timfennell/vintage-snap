@@ -167,6 +167,8 @@ fun FilmScreen(body: Body, haptics: Haptics, onBack: () -> Unit) {
 private fun ColumnScope.FilmShelf(body: Body, haptics: Haptics, onLoaded: () -> Unit) {
     var choice by remember { mutableIntStateOf(body.stockIndex) }
     var push by remember { mutableIntStateOf(body.push) }
+    // your own prints, so each film can show one it made (the recent ones from the gallery)
+    androidx.compose.runtime.LaunchedEffect(Unit) { body.refreshLightTable() }
         LazyColumn(Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(6.dp)).background(Palette.panel)) {
             itemsIndexed(filmStocks) { i, s ->
                 val on = i == choice
@@ -182,6 +184,24 @@ private fun ColumnScope.FilmShelf(body: Body, haptics: Haptics, onLoaded: () -> 
             }
         }
         val iso = filmStocks[choice].iso
+        // the chosen film, by example: the newest of your prints shot on it
+        val sample = body.darkroom.firstOrNull { it.stock == filmStocks[choice].name && it.preview != null }?.preview
+        Row(Modifier.fillMaxWidth().padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(width = 84.dp, height = 116.dp).clip(RoundedCornerShape(4.dp)).background(Color(0xFF15130F)),
+                contentAlignment = Alignment.Center) {
+                if (sample != null) androidx.compose.foundation.Image(sample.asImageBitmap(), null,
+                    contentScale = androidx.compose.ui.layout.ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                else Text("no prints on\nthis film yet", color = Palette.dim, fontSize = 10.sp, lineHeight = 12.sp,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(filmStocks[choice].name, color = Palette.amber, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                Text(filmStocks[choice].inspiredBy, color = Palette.dim, fontSize = 11.sp)
+                Text(if (sample != null) "your last frame on it" else "shoot a roll to see it here", color = Palette.dim, fontSize = 10.sp,
+                    modifier = Modifier.padding(top = 4.dp))
+            }
+        }
         Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center) {
             Text("◀", color = Palette.amber, fontSize = 22.sp, modifier = Modifier.clickable { if (push > -1) { push--; haptics.click() } }.padding(12.dp))
