@@ -134,21 +134,29 @@ struct DeckFrameCounter: View {
     }
 }
 
-/// The parallax switch: a flush green LED over a slide cut into the steel (right for on). The slot's
-/// shader is drawn upright and turned a quarter, so it gets the world's up and the light turned
-/// back; its ball is the DOF button's polished steel sphere drawn upright on top (Android 0.1.19),
-/// so the two balls are alike.
-struct ParallaxSlide: View {
-    let on: Bool
-    let onToggle: () -> Void
+/// The depth slide: a flush LED over a slide cut into the steel, its ball at one of the stops:
+/// left OFF, then LIDR (a LiDAR phone's: the LED amber) and PRLX (the glide: the LED green). Tap a
+/// stop to move there. The slot's shader is drawn upright and turned a quarter, so it gets the
+/// world's up and the light turned back; its ball is the DOF button's steel sphere drawn upright on
+/// top, so the two balls are alike.
+struct DepthSlide: View {
+    let stops: [DepthMode]
+    let mode: DepthMode
+    let set: (DepthMode) -> Void
     @ObservedObject var env = ChassisEnv.shared
     @State private var knob: CGFloat = -1
+    private func at(_ m: DepthMode) -> CGFloat {
+        guard let i = stops.firstIndex(of: m), stops.count > 1 else { return -1 }
+        return -1 + 2 * CGFloat(i) / CGFloat(stops.count - 1)
+    }
     var body: some View {
+        let lit: Float = mode == .off ? 0 : 1, amber: Float = mode == .lidar ? 1 : 0
+        let glow = mode == .lidar ? Color(hex: 0xF0A030) : Color(hex: 0x3CE07A)
         VStack(spacing: 5) {
-            GeometryReader { g in Rectangle().fill(env.shader("flushLED", g.size, [.float(on ? 1 : 0)])) }
+            GeometryReader { g in Rectangle().fill(env.shader("flushLED", g.size, [.float(lit), .float(amber)])) }
                 .frame(width: 10, height: 10)
-                .background(Circle().fill(RadialGradient(stops: [.init(color: Color(hex: 0x3CE07A).opacity(on ? 0.22 : 0), location: 0),
-                                                                 .init(color: Color(hex: 0x3CE07A).opacity(on ? 0.06 : 0), location: 0.5),
+                .background(Circle().fill(RadialGradient(stops: [.init(color: glow.opacity(0.22 * Double(lit)), location: 0),
+                                                                 .init(color: glow.opacity(0.06 * Double(lit)), location: 0.5),
                                                                  .init(color: .clear, location: 1)], center: .center, startRadius: 0, endRadius: 14)).frame(width: 28, height: 28))
             ZStack {
                 GeometryReader { g in
@@ -163,11 +171,19 @@ struct ParallaxSlide: View {
                     .frame(width: 18, height: 18)
                     .offset(x: 9.4 * knob)
             }
+            .contentShape(Rectangle())
+            .gesture(SpatialTapGesture().onEnded { t in
+                // the stop nearest where it was tapped along the slot (a tap on the ball itself: the next one)
+                let x = (t.location.x - 20) / 9.4
+                var best = stops.min { abs(at($0) - x) < abs(at($1) - x) } ?? mode
+                if best == mode, let i = stops.firstIndex(of: mode) { best = stops[(i + 1) % stops.count] }
+                set(best)
+            })
         }
         .contentShape(Rectangle())
-        .onTapGesture(perform: onToggle)
-        .onAppear { knob = on ? 1 : -1 }
-        .onChange(of: on) { _, v in withAnimation(.spring(response: 0.25, dampingFraction: 0.6)) { knob = v ? 1 : -1 } }
+        .onAppear { knob = at(mode) }
+        .onChange(of: mode) { _, m in withAnimation(.spring(response: 0.25, dampingFraction: 0.6)) { knob = at(m) } }
+        .onChange(of: stops) { _, _ in knob = at(mode) }
     }
 }
 

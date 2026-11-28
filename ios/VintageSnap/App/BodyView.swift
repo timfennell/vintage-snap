@@ -256,6 +256,19 @@ struct BodyView: View {
         }
     }
 
+    /// The depth slide's stops engraved under it, each word upright on its side under its own stop
+    /// (engravings can't change, so each stop has its own; OFF, at the left, goes unmarked).
+    @ViewBuilder private func depthLabels(_ stops: [DepthMode], _ cx: CGFloat, _ mid: CGFloat) -> some View {
+        ForEach(Array(stops.enumerated()), id: \.offset) { i, m in
+            if m != .off {
+                let at = stops.count > 1 ? -1 + 2 * CGFloat(i) / CGFloat(stops.count - 1) : 0
+                DeckLabel(text: m == .lidar ? "LIDR" : "PRLX")
+                    .rotationEffect(.degrees(-90))
+                    .position(x: cx + 9.4 * at, y: mid + 47)
+            }
+        }
+    }
+
     /// The mirror (Android 0.1.12): up over 60 ms for the exposure, the dark edge sweeping up the
     /// glass; down again once the frame is taken (on the Mac: once the RAW is read) over 80 ms,
     /// rebounding once off its stop; each slap shakes the finder a little, a damped wobble.
@@ -301,12 +314,20 @@ struct BodyView: View {
                 FilmWinder(frame: b.counterShows) { sheet = .film; feel.click() }
                     .frame(width: 92, height: 92).position(x: W * 0.125, y: mid)
                 FilmPlaneMark().frame(width: 22, height: 14).position(x: W * 0.125 + 42, y: mid + 46)
+                #if targetEnvironment(macCatalyst)
+                // VS_SLIDE=off|lidar|parallax: the depth slide on the Mac, for checks
+                if let m = ProcessInfo.processInfo.environment["VS_SLIDE"].flatMap(DepthMode.init) {
+                    DepthSlide(stops: [.off, .lidar, .parallax], mode: m) { _ in }
+                        .frame(width: 60, height: 48).position(x: W * 0.335, y: mid + 10.5)
+                    depthLabels([.off, .lidar, .parallax], W * 0.335, mid)
+                }
+                #endif
                 #if !targetEnvironment(macCatalyst)
                 // the parallax slide (right for on), its LED over it, PRLX on DOF's line
                 if b.parallaxAvailable {
-                    ParallaxSlide(on: b.parallaxOn) { b.toggleParallax(); feel.click() }
+                    DepthSlide(stops: b.depthStops, mode: b.depthMode) { m in b.setDepthMode(m); feel.click() }
                         .frame(width: 60, height: 48).position(x: W * 0.335, y: mid + 10.5)
-                    DeckLabel(text: "PRLX").position(x: W * 0.335, y: mid + 42)
+                    depthLabels(b.depthStops, W * 0.335, mid)
                 }
                 #endif
                 WaistLevelViewer(print: b.prints.first?.image, developing: b.busy ? b.devStart.map { ($0, b.devSet) } : nil) { sheet = .lightTable }

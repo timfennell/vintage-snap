@@ -42,6 +42,10 @@ final class PhoneRig: NSObject, ObservableObject, @unchecked Sendable {
         var description: String { self == .none ? "none" : (self == .oneShot ? "one shot" : "follow-up frame") }
     }
     private var lidarDevice: AVCaptureDevice?
+    /// The phone has a LiDAR scanner (the deck's slide gains its LIDR stop).
+    @MainActor @Published private(set) var hasLiDAR = false
+    /// Whether frames take LiDAR depth (the slide's LIDR and PRLX stops; OFF leaves it out).
+    var lidarEnabled = true
     private(set) var lidarMode = LidarMode.none
     /// For the body's LED: LiDAR depth will come with the next frame.
     @MainActor @Published private(set) var lidarLive = false
@@ -196,6 +200,8 @@ final class PhoneRig: NSObject, ObservableObject, @unchecked Sendable {
         let cams = found.map(Self.describe)
         // a LiDAR phone (the Pro models): the wide camera with the LiDAR scanner, as one device
         lidarDevice = AVCaptureDevice.DiscoverySession(deviceTypes: [.builtInLiDARDepthCamera], mediaType: .video, position: .back).devices.first
+        let lidar = lidarDevice != nil
+        await MainActor.run { hasLiDAR = lidar }
         Diagnostics.note("cameras: " + cams.map { String(format: "%@ %.1f mm", $0.name, $0.f36) }.joined(separator: ", ")
                          + " · LiDAR: " + (lidarDevice.map { "yes (\($0.localizedName))" } ?? "no"))
         CVMetalTextureCacheCreate(nil, nil, GPU.shared.device, nil, &textureCache)
@@ -213,7 +219,7 @@ final class PhoneRig: NSObject, ObservableObject, @unchecked Sendable {
             session.inputs.forEach(session.removeInput)
             // the wide camera on a LiDAR phone: through the LiDAR depth camera when it can (see lidarMode)
             var dev = physical
-            if physical.deviceType == .builtInWideAngleCamera, let ld = lidarDevice, Self.prepareDepth(ld),
+            if physical.deviceType == .builtInWideAngleCamera, lidarEnabled, let ld = lidarDevice, Self.prepareDepth(ld),
                let input = try? AVCaptureDeviceInput(device: ld), session.canAddInput(input) {
                 session.addInput(input); dev = ld
                 _ = Self.prepareDepth(ld)          // again: adding the input applied the preset's format

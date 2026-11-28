@@ -246,7 +246,8 @@ inline float3 anodised(float2 p, float edge, Env E) {
 // A small lens set flush in the steel (Android 0.1.18): a thin polished bezel, a slightly domed
 // clear-green lens with the die glowing inside it (a soft hot core below the surface, colour falling
 // off toward the rim), the lens's reflections of the world on top and a crisp glint.
-[[ stitchable ]] half4 flushLED(float2 p, float2 size, float lit, float4 e, float3 sky, float3 hor, float3 gnd) {
+// `amber` 1: an amber lens (the slide's LIDR stop), 0: green.
+[[ stitchable ]] half4 flushLED(float2 p, float2 size, float lit, float amber, float4 e, float3 sky, float3 hor, float3 gnd) {
     Env E = makeEnv(e, sky, hor, gnd);
     float2 uv = (p / size) * 2.0 - 1.0;
     float px = 2.0 / min(size.x, size.y);
@@ -260,9 +261,10 @@ inline float3 anodised(float2 p, float edge, Env E) {
     } else {
         float g = r / 0.80;
         float3 N = normalize(float3(uv / 0.80 * 0.5, sqrt(max(1.0 - g * g * 0.5, 0.0))));
-        float3 glass = float3(0.035, 0.12, 0.06) * (1.0 - 0.4 * g);
+        float3 glass = mix(float3(0.035, 0.12, 0.06), float3(0.13, 0.075, 0.02), amber) * (1.0 - 0.4 * g);
         float core = exp(-g * g * 5.0);
-        float3 glow = float3(0.10, 0.62, 0.26) * (0.35 + 0.65 * core) + float3(0.55, 0.95, 0.65) * core * core * 0.35;
+        float3 glow = mix(float3(0.10, 0.62, 0.26), float3(0.85, 0.48, 0.08), amber) * (0.35 + 0.65 * core)
+                    + mix(float3(0.55, 0.95, 0.65), float3(1.0, 0.85, 0.55), amber) * core * core * 0.35;
         col = mix(glass, glow, lit);
         col += evalEnvironment(N, 0.05, E) * (0.04 + 0.4 * pow(g, 4.0)) * 0.5;
         float3 L = normalize(float3(E.light * 1.1, 0.65));

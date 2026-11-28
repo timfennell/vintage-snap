@@ -28,6 +28,9 @@ struct PrintEntry: Identifiable {
     var push: Int? = nil
 }
 
+/// The deck's depth slide (see BodyModel.depthMode): OFF, LIDR, PRLX.
+enum DepthMode: String { case off, lidar, parallax }
+
 /// What the light table needs to know about a print, saved beside it (VINTAGESNAP_….json).
 struct PrintInfo: Codable { var roll: Int; var frame: Int; var label: String; var stock: String; var bw: Bool; var source: String?; var crop: Float?; var focusM: Float? = nil; var lensPosition: Float? = nil }
 
@@ -88,11 +91,26 @@ final class BodyModel: ObservableObject {
     #if !targetEnvironment(macCatalyst)
     /// Parallax (Android): after the shot, two guided side frames with ARKit for the scene's depth.
     let parallaxAvailable = ParallaxCapture.available
-    @Published private(set) var parallaxOn = UserDefaults.standard.object(forKey: "parallax") as? Bool ?? ParallaxCapture.available
+    /// The deck's depth slide: OFF (a quick single frame), LIDR (the LiDAR's measured depth in the
+    /// one shot: Pro phones only, their default), PRLX (the guided glide, with LiDAR where there is).
+    @Published private(set) var depthMode: DepthMode = {
+        if let m = UserDefaults.standard.string(forKey: "depthMode").flatMap(DepthMode.init) { return m }
+        return (UserDefaults.standard.object(forKey: "parallax") as? Bool ?? ParallaxCapture.available) ? .parallax : .off
+    }()
+    /// The slide's stops on this phone (LIDR only where there's a LiDAR scanner).
+    var depthStops: [DepthMode] { rig.hasLiDAR ? [.off, .lidar, .parallax] : [.off, .parallax] }
+    var parallaxOn: Bool { depthMode == .parallax }
+    func setDepthMode(_ m: DepthMode) {
+        guard m != depthMode else { return }
+        depthMode = m
+        UserDefaults.standard.set(m.rawValue, forKey: "depthMode")
+        rig.lidarEnabled = m != .off
+        rig.mount(framing)                       // with or without the LiDAR, as the stop says
+    }
     @Published private(set) var parallaxIntroSeen = UserDefaults.standard.bool(forKey: "parallaxIntro")
     /// The capture running (the finder shows it).
     @Published private(set) var parallax: ParallaxCapture?
-    func toggleParallax() { parallaxOn.toggle(); UserDefaults.standard.set(parallaxOn, forKey: "parallax") }
+
     func dismissParallaxIntro() { parallaxIntroSeen = true; UserDefaults.standard.set(true, forKey: "parallaxIntro") }
     #endif
     /// The rangefinder sweep running after the shot: the mirror stays up (HOLD STEADY).
@@ -218,6 +236,9 @@ final class BodyModel: ObservableObject {
             _ = BodyModel.heldOrientation()          // keep the last real hold while it's picked up and put down
         }
         await rig.start()
+        if rig.hasLiDAR && UserDefaults.standard.string(forKey: "depthMode") == nil { depthMode = .lidar }
+        if !rig.hasLiDAR && depthMode == .lidar { depthMode = .parallax }
+        rig.lidarEnabled = depthMode != .off
         rig.mount(framing)
         driveLens()
         let ld = LiveDepth(frames: rig.live)
