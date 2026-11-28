@@ -267,6 +267,9 @@ uniform float uCylRadius;
 uniform float uKnurled;
 uniform float uSeed;
 uniform float uPx;           // a pixel, in v units (0..1 down the ring)
+uniform float uFinish;       // 0 glossy black enamel, 1 satin silver, 2 antique brass, 3 matte black plastic, 4 zebra
+uniform float3 uUnder;       // the metal under the enamel where it wears (brass, aluminium)
+uniform float uKnurlKind;    // 1 pyramid studs, 2 straight ribs, 3 rounded scallops, 4 diamond, 5 moulded ribs
 
 float hash(float2 q) { return fract(sin(dot(q, float2(12.9898, 78.233)) + uSeed) * 43758.5453); }
 
@@ -287,16 +290,37 @@ half4 main(float2 fragCoord) {
     if (uKnurled > 0.5 && v > 0.74 && v < 0.96) {
         float gripV = (v - 0.74) / 0.22;
         float cellSize = (h * 0.22) * 0.5;
-        float row = floor(gripV * 2.0);
-        float2 g = float2(arcX / cellSize + 0.5 * row, gripV * 2.0);     // odd rows half a stud along
-        float2 cell = fract(g) - 0.5;
-        apexDist = max(abs(cell.x), abs(cell.y)) * 2.0;
-        float edge = uPx / 0.11;                                          // a pixel, in cell units
-        grooveAO = mix(1.0, 0.18, smoothstep(0.78 - edge, 1.0, apexDist));
-        float2 facet = (abs(cell.x) > abs(cell.y)) ? float2(sign(cell.x) * 0.95, 0.0) : float2(0.0, sign(cell.y) * 0.95);
-        // soften the facet crease over a pixel or two so the studs don't shimmer
-        float crease = smoothstep(0.0, edge * 2.0, abs(abs(cell.x) - abs(cell.y)));
-        N = normalize(N + float3(facet * crease, 0.0));
+        float edge = uPx / 0.11;
+        int kind = int(uKnurlKind + 0.5);
+        if (kind == 1) {                                                   // pyramid studs, staggered
+            float row = floor(gripV * 2.0);
+            float2 g = float2(arcX / cellSize + 0.5 * row, gripV * 2.0);
+            float2 cell = fract(g) - 0.5;
+            apexDist = max(abs(cell.x), abs(cell.y)) * 2.0;
+            grooveAO = mix(1.0, 0.18, smoothstep(0.78 - edge, 1.0, apexDist));
+            float2 facet = (abs(cell.x) > abs(cell.y)) ? float2(sign(cell.x) * 0.95, 0.0) : float2(0.0, sign(cell.y) * 0.95);
+            float crease = smoothstep(0.0, edge * 2.0, abs(abs(cell.x) - abs(cell.y)));
+            N = normalize(N + float3(facet * crease, 0.0));
+        } else if (kind == 2 || kind == 5) {                              // straight ribs (fine metal / coarse moulded)
+            float pitch = kind == 2 ? cellSize * 0.35 : cellSize * 0.9;
+            float c = fract(arcX / pitch) - 0.5;
+            apexDist = abs(c) * 2.0;
+            grooveAO = mix(1.0, kind == 2 ? 0.35 : 0.55, smoothstep(0.6, 1.0, apexDist));
+            N = normalize(N + float3(sign(c) * smoothstep(0.1, 0.9, apexDist) * 0.8, 0.0, 0.0));
+        } else if (kind == 3) {                                           // rounded scallops
+            float pitch = cellSize * 1.4;
+            float c = fract(arcX / pitch) - 0.5;
+            apexDist = 1.0 - cos(c * 3.14159);                             // 0 on the crest
+            grooveAO = mix(1.0, 0.45, smoothstep(0.55, 1.0, abs(c) * 2.0));
+            N = normalize(N + float3(sin(c * 6.2832) * 0.7, 0.0, 0.0));
+        } else if (kind == 4) {                                           // diamond (crossed) knurl
+            float pitch = cellSize * 0.45;
+            float2 g = float2((arcX + gripV * h * 0.22) / pitch, (arcX - gripV * h * 0.22) / pitch);
+            float2 cell = fract(g) - 0.5;
+            apexDist = max(abs(cell.x), abs(cell.y)) * 2.0;
+            grooveAO = mix(1.0, 0.35, smoothstep(0.7, 1.0, apexDist));
+            N = normalize(N + float3((cell.x + cell.y) * 0.6, (cell.x - cell.y) * 0.6, 0.0));
+        }
     }
     // the surface itself, mapped to the ring (it turns with it): enamel's fine orange-peel
     // ripple, hairline scratches running round the ring, now and then a deeper one
@@ -311,12 +335,29 @@ half4 main(float2 fragCoord) {
     float organic = 0.40 + 0.60 * (0.55 + 0.45 * sin(arcX * 0.018 + uSeed + sin(arcX * 0.047)))
                   * (0.7 + 0.3 * hash(floor(float2(arcX * 0.08, v * 30.0))));
     float wear = clamp((rimWear * 0.85 + tipWear * 0.95) * organic, 0.0, 1.0);
-    // glossy black enamel: deep black, only the bright parts of the studio show in it
-    half3 e = evalEnvironment(N, 0.30);                   // the enamel sees the world softly: no busy streaks
-    half3 enamel = half3(0.014, 0.015, 0.017) + e * e * 0.16;
-    float burnish = smoothstep(0.35, 0.85, wear);
-    half3 brass = toBrass(evalEnvironment(N, mix(0.42, 0.05, burnish)));
-    half3 col = mix(enamel, brass, smoothstep(0.20, 0.48, wear)) * grooveAO * (0.25 + 0.75 * cylFade);
+    int fin = int(uFinish + 0.5);
+    half3 under = half3(uUnder) * evalEnvironment(N, mix(0.42, 0.05, smoothstep(0.35, 0.85, wear)));
+    half3 col;
+    if (fin == 1) {                                                        // satin silver (chrome / aluminium)
+        col = toMetal(evalEnvironment(N, 0.30)) * 0.85 + half3(0.06);
+        col = mix(col, toMetal(evalEnvironment(N, 0.08)), smoothstep(0.35, 0.9, wear) * 0.6);
+    } else if (fin == 2) {                                                 // antique brass: dulled, patina in the low places
+        half3 b = toBrass(evalEnvironment(N, 0.35)) * 0.85;
+        float pat = (1.0 - grooveAO) * 0.6 + 0.25 * eNoise(float2(arcX * 0.05, v * 6.0));
+        col = mix(b, half3(0.20, 0.17, 0.09), clamp(pat, 0.0, 0.7));
+        col = mix(col, toBrass(evalEnvironment(N, 0.08)), smoothstep(0.35, 0.9, wear) * 0.7);   // rubbed bright
+    } else if (fin == 3) {                                                 // matte black plastic
+        col = half3(0.022, 0.022, 0.024) + evalEnvironment(N, 0.7) * 0.05;
+    } else {
+        half3 e = evalEnvironment(N, 0.30);
+        half3 en = half3(0.014, 0.015, 0.017) + e * e * 0.16;
+        col = mix(en, under, smoothstep(0.20, 0.48, wear));
+        if (fin == 4) {                                                    // zebra: satin bands between the black
+            float band = step(0.5, fract(v * 3.0 + 0.17));
+            col = mix(col, toMetal(evalEnvironment(N, 0.28)) * 0.85 + half3(0.05), band);
+        }
+    }
+    col *= grooveAO * (0.25 + 0.75 * cylFade);
     col += half3(0.05, 0.045, 0.04) * deep * cylFade;                                // a deeper scratch catching light
     // the ring's edges: a hairline gap to the next ring
     col *= smoothstep(0.0, uPx * 2.0, v) * smoothstep(1.0, 1.0 - uPx * 2.0, v);

@@ -327,6 +327,7 @@ fun CameraScreen(body: Body, haptics: Haptics, openBag: () -> Unit, openFilm: ()
         val focusPos = if (!body.focusPos.isNaN()) body.focusPos else positionFor(lens, shownM ?: 3f)
         val dof = dofMarks(lens, body.fNumber, shownM ?: 3f)
         // how much light the finder casts down on the rings: the scene's brightness through it
+        val ringStyle = remember(lens.name) { ringStyleFor(lens.name) }   // the maker's finish on all three rings
         val finderLight = sceneEV?.let { (((it - 3f) / 9f).coerceIn(0.15f, 1f) * 10f).roundToInt() / 10f } ?: 0.3f   // in steps: the rings don't redraw at every flicker
         BarrelRing(
             labels = marks.map(::mLabel),
@@ -340,6 +341,7 @@ fun CameraScreen(body: Body, haptics: Haptics, openBag: () -> Unit, openFilm: ()
             labelColor = { if (marks[it].isInfinite()) Palette.orange else Palette.engraving },
             modifier = Modifier.padding(top = 4.dp),
             finderLight = finderLight,
+            style = ringStyle,
         )
         val stops = lens.apertureStops
         BarrelRing(
@@ -354,6 +356,7 @@ fun CameraScreen(body: Body, haptics: Haptics, openBag: () -> Unit, openFilm: ()
             spacing = 58.dp,
             modifier = Modifier.padding(top = 2.dp),
             finderLight = finderLight * 0.55f,
+            style = ringStyle,
         )
         BarrelRing(
             labels = shutterSpeeds.map { it.first },
@@ -367,6 +370,7 @@ fun CameraScreen(body: Body, haptics: Haptics, openBag: () -> Unit, openFilm: ()
             spacing = 54.dp,
             knurled = false,
             finderLight = finderLight * 0.30f,
+            style = ringStyle,
         )
 
         // ---- the deck: a brushed steel top plate ----
@@ -407,6 +411,8 @@ fun CameraScreen(body: Body, haptics: Haptics, openBag: () -> Unit, openFilm: ()
             at(W * 0.69f, mid + 42.dp, 60.dp, 16.dp) { DeckLabel("DOF") }
             // the film plane mark, engraved by the winder
             at(W * 0.125f + 42.dp, mid + 46.dp, 22.dp, 14.dp) { FilmPlaneMark() }    // toward the back, where the film lies
+            // the film speed, on a drum behind a little glass window under the release
+            at(W * 0.865f, mid + 44.dp, 58.dp, 20.dp) { IsoDrum(body.ratedEI) }
             at(W * 0.865f, mid - 14.dp, 92.dp, 92.dp) {
                 ShutterRelease(busy = body.busy) {
                     // (a finished roll is replaced by a fresh one of the same film as it fires)
@@ -1454,6 +1460,45 @@ private fun FilmPlaneMark() {
         for ((col, dy) in listOf(lip to d, ink to 0f)) {
             drawCircle(col, r, c + Offset(0f, dy), style = androidx.compose.ui.graphics.drawscope.Stroke(sw))
             drawLine(col, Offset(0f, c.y + dy), Offset(size.width, c.y + dy), sw)
+        }
+    }
+}
+
+
+/** The film speed (the rated EI) on a drum turning behind a pill of glass in a steel bezel. */
+@Composable
+private fun IsoDrum(ei: Float) {
+    val window = remember { if (android.os.Build.VERSION.SDK_INT >= 33) android.graphics.RuntimeShader(GLASS_WINDOW_AGSL) else null }
+    val speeds = remember { listOf(6, 12, 25, 50, 64, 100, 125, 160, 200, 250, 320, 400, 500, 640, 800, 1000, 1250, 1600, 3200, 6400, 12800) }
+    val idx = speeds.indices.minByOrNull { kotlin.math.abs(kotlin.math.ln(speeds[it].toFloat()) - kotlin.math.ln(maxOf(ei, 1f))) } ?: 0
+    val roll by animateFloatAsState(idx.toFloat(), androidx.compose.animation.core.spring(dampingRatio = 0.75f, stiffness = 220f), label = "iso")
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Box(Modifier.fillMaxSize().padding(horizontal = 4.dp, vertical = 3.dp).clip(RoundedCornerShape(50)).background(Color(0xFF111110)),
+            contentAlignment = Alignment.Center) {
+            for (k in (idx - 2)..(idx + 2)) {
+                if (k !in speeds.indices) continue
+                val off = k - roll
+                if (kotlin.math.abs(off) > 1.3f) continue
+                val ang = off * 58f
+                Text("${speeds[k]}", color = Color(0xFFEDE6D8), fontSize = 8.sp, letterSpacing = 0.6.sp,
+                    fontWeight = FontWeight.Bold, fontFamily = Futuraish, maxLines = 1,
+                    modifier = Modifier.graphicsLayer {
+                        translationY = kotlin.math.sin(Math.toRadians(ang.toDouble())).toFloat() * size.height * 1.3f
+                        rotationX = -ang
+                        alpha = kotlin.math.cos(Math.toRadians(ang.toDouble())).toFloat().coerceIn(0f, 1f)
+                    })
+            }
+            Canvas(Modifier.fillMaxSize()) { drawRect(Brush.verticalGradient(0f to Color.Black.copy(alpha = 0.85f), 0.36f to Color.Transparent, 0.64f to Color.Transparent, 1f to Color.Black.copy(alpha = 0.85f))) }
+        }
+        if (window != null) Canvas(Modifier.fillMaxSize()) {
+            Chassis.bind(window)
+            window.setFloatUniform("iResolution", size.width, size.height)
+            window.setFloatUniform("uPx", 2f / size.height)
+            window.setFloatUniform("uRound", 0f)
+            window.setFloatUniform("uAr", 0f)
+            window.setFloatUniform("uBrass", 1f)
+            window.setFloatUniform("uKnurl", 0f)
+            drawRect(androidx.compose.ui.graphics.ShaderBrush(window))
         }
     }
 }

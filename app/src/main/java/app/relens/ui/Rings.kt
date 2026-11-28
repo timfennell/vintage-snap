@@ -65,6 +65,8 @@ fun BarrelRing(
     knurled: Boolean = true,
     /** Light from the finder above falling on the ring's upper surface (0: none). */
     finderLight: Float = 0f,
+    /** The maker's finish, grip and lettering. */
+    style: RingStyle = ringStyleFor(""),
 ) {
     val measurer = rememberTextMeasurer()
     val scope = rememberCoroutineScope()
@@ -76,7 +78,7 @@ fun BarrelRing(
     LaunchedEffect(position) { if (!anim.isRunning && anim.value != position && !position.isNaN()) anim.snapTo(position) }
     val max = (labels.size - 1).coerceAtLeast(0).toFloat()
     // each figure engraved once (its own wear), and the ring's scratches, dust and brass-worn spots
-    val engraved = remember(labels) { HashMap<Pair<Int, Color>, androidx.compose.ui.graphics.ImageBitmap>() }   // (not keyed on the colour lambda: it's new each recomposition)
+    val engraved = remember(labels, style) { HashMap<Pair<Int, Color>, androidx.compose.ui.graphics.ImageBitmap>() }   // (not keyed on the colour lambda: it's new each recomposition)
     val wear = remember(labels.size, caption) { Wear.make(labels.size, caption.hashCode()) }
     val barrel = remember { if (android.os.Build.VERSION.SDK_INT >= 33) android.graphics.RuntimeShader(BARREL_CYLINDER_AGSL) else null }
 
@@ -121,6 +123,9 @@ fun BarrelRing(
             barrel.setFloatUniform("uKnurled", if (knurled) 1f else 0f)
             barrel.setFloatUniform("uSeed", (labels.size * 1.7f + caption.length) % 6.28f)
             barrel.setFloatUniform("uPx", 1f / size.height)
+            barrel.setFloatUniform("uFinish", style.finish.toFloat())
+            barrel.setFloatUniform("uUnder", style.under.red, style.under.green, style.under.blue)
+            barrel.setFloatUniform("uKnurlKind", style.knurl.toFloat())
             drawRect(androidx.compose.ui.graphics.ShaderBrush(barrel))
             drawWear(wear, p, step, r, cx, brassSpots = false)          // scratches and dust on top
         } else {
@@ -134,8 +139,9 @@ fun BarrelRing(
             val x = cx + r * sin(theta)
             val fade = cos(theta).coerceIn(0f, 1f)
             // engraved and enamel-filled, foreshortened toward the cylinder's sides
-            val lc = labelColor(i)
-            val img = engraved.getOrPut(i to lc) { Engraving.render(label, lc, density, i * 7919 + label.hashCode()) }
+            // the maker's ink (the accents, orange infinity and slow speeds, stay)
+            val lc = labelColor(i).let { when (it) { Palette.engraving -> style.ink; Palette.orange, Palette.amber -> style.accent; else -> it } }
+            val img = engraved.getOrPut(i to lc) { Engraving.render(label, lc, density, i * 7919 + label.hashCode(), style.typeface, style.engraved) }
             val sx = (0.75f + 0.25f * fade) * (0.35f + 0.65f * fade)
             val sy = 0.75f + 0.25f * fade
             val w = img.width * sx; val h = img.height * sy
@@ -198,10 +204,10 @@ private fun DrawScope.drawBarrel(knurled: Boolean) {
  * a faint gloss, chipped here and there (the groove showing through), some figures more worn.
  */
 internal object Engraving {
-    fun render(text: String, colour: Color, density: Float, seed: Int): androidx.compose.ui.graphics.ImageBitmap {
+    fun render(text: String, colour: Color, density: Float, seed: Int, face: String = "sans-serif", cut: Boolean = true): androidx.compose.ui.graphics.ImageBitmap {
         val rng = kotlin.random.Random(seed)
         val tp = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-            typeface = android.graphics.Typeface.create(android.graphics.Typeface.SANS_SERIF, android.graphics.Typeface.BOLD)
+            typeface = android.graphics.Typeface.create(face, android.graphics.Typeface.BOLD)
             textSize = 15f * density * 1.0f
             textAlign = android.graphics.Paint.Align.LEFT
         }
@@ -212,13 +218,15 @@ internal object Engraving {
         val out = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
         val cv = android.graphics.Canvas(out)
         val d = 0.75f * density
-        // the lower lip catching the light, then the cut's shadowed upper wall, then the groove
-        tp.color = android.graphics.Color.argb(46, 255, 245, 230); cv.drawText(text, ox, oy + d, tp)
-        tp.color = android.graphics.Color.argb(230, 0, 0, 0); cv.drawText(text, ox, oy - d * 0.8f, tp)
-        // the cut itself, a little wider than the enamel in it: a thin dark line round each figure
-        tp.color = android.graphics.Color.rgb(10, 9, 8); cv.drawText(text, ox, oy, tp)
-        tp.style = android.graphics.Paint.Style.STROKE; tp.strokeWidth = 0.9f * density; cv.drawText(text, ox, oy, tp)
-        tp.style = android.graphics.Paint.Style.FILL
+        if (cut) {
+            // the lower lip catching the light, then the cut's shadowed upper wall, then the groove
+            tp.color = android.graphics.Color.argb(46, 255, 245, 230); cv.drawText(text, ox, oy + d, tp)
+            tp.color = android.graphics.Color.argb(230, 0, 0, 0); cv.drawText(text, ox, oy - d * 0.8f, tp)
+            // the cut itself, a little wider than the enamel in it: a thin dark line round each figure
+            tp.color = android.graphics.Color.rgb(10, 9, 8); cv.drawText(text, ox, oy, tp)
+            tp.style = android.graphics.Paint.Style.STROKE; tp.strokeWidth = 0.9f * density; cv.drawText(text, ox, oy, tp)
+            tp.style = android.graphics.Paint.Style.FILL
+        }   // (printed, on plastic: just the ink)
         // the enamel, on its own layer so its chips show the groove beneath
         val en = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
         val ec = android.graphics.Canvas(en)
@@ -309,6 +317,28 @@ private fun DrawScope.drawWear(w: Wear, p: Float, step: Float, r: Float, cx: Flo
         val c = if (d[3] > 0.8f) Color(0xFF000000) else Color(0xFFD8D0C4)
         drawCircle(c.copy(alpha = (if (d[3] > 0.8f) 0.35f else 0.22f) * fadeAt(d[0])), d[2], Offset(x, size.height * d[1]))
     }
+}
+
+/** How a maker's lens barrels are finished: the metal, its grip, the lettering. */
+data class RingStyle(val finish: Int, val under: Color, val knurl: Int, val typeface: String, val ink: Color, val bold: Boolean = true, val engraved: Boolean = true,
+                     /** the maker's accent: infinity, the slow speeds, the widest stop */
+                     val accent: Color = Color(0xFFE8803A))
+
+private val BRASS_UNDER = Color(0xFFC9A04E); private val ALU_UNDER = Color(0xFFB9BEC4)
+private val WHITE_INK = Color(0xFFEDE8DE); private val BLACK_INK = Color(0xFF141414)
+
+/** The ring style for a lens, by its maker (the first word of its name). */
+fun ringStyleFor(lensName: String): RingStyle = when (lensName.substringBefore(' ')) {
+    "Itabashi" -> RingStyle(0, ALU_UNDER, 3, "sans-serif-medium", WHITE_INK, accent = Color(0xFFE9C04A))
+    "Lahntal" -> RingStyle(1, ALU_UNDER, 2, "sans-serif-condensed", BLACK_INK, accent = Color(0xFFC0281E))
+    "Kwanon" -> RingStyle(1, ALU_UNDER, 4, "sans-serif", BLACK_INK, accent = Color(0xFF2A7A3A))
+    "Vienna" -> RingStyle(2, BRASS_UNDER, 4, "serif", BLACK_INK, accent = Color(0xFF6A1E14))
+    "Munich" -> RingStyle(0, BRASS_UNDER, 2, "serif", WHITE_INK, accent = Color(0xFFD9B35A))
+    "Jena" -> RingStyle(4, ALU_UNDER, 3, "sans-serif", WHITE_INK, accent = Color(0xFFD8312A))
+    "Krasnogorsk" -> RingStyle(0, ALU_UNDER, 4, "sans-serif-condensed", WHITE_INK, accent = Color(0xFFE04436))
+    "Görlitz" -> RingStyle(1, ALU_UNDER, 3, "sans-serif", BLACK_INK, accent = Color(0xFF1F5FA8))
+    "Leningrad", "Kowloon", "Burnside" -> RingStyle(3, ALU_UNDER, 5, "sans-serif-black", WHITE_INK, engraved = false, accent = Color(0xFFF2D23C))
+    else -> RingStyle(0, BRASS_UNDER, 1, "sans-serif", WHITE_INK)            // Ohi and the rest: black enamel over brass, pyramid studs
 }
 
 /** f-numbers as engraved: 1.4, 2, 2.8, 22. */
