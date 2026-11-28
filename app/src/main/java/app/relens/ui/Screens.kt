@@ -1,5 +1,9 @@
 package app.relens.ui
 
+import androidx.compose.foundation.gestures.detectTransformGestures
+
+import androidx.compose.ui.graphics.graphicsLayer
+
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -185,9 +189,15 @@ private fun ColumnScope.FilmShelf(body: Body, haptics: Haptics, onLoaded: () -> 
         }
         val iso = filmStocks[choice].iso
         // the chosen film, by example: the newest of your prints shot on it
-        val sample = body.darkroom.firstOrNull { it.stock == filmStocks[choice].name && it.preview != null }?.preview
+        // the film at the rating chosen if you've shot it so (older prints don't record it), else at any
+        val onFilm = body.darkroom.filter { it.stock == filmStocks[choice].name && it.preview != null }
+        val atRating = onFilm.firstOrNull { it.push == push }
+        val sampleEntry = atRating ?: onFilm.firstOrNull()
+        val sample = sampleEntry?.preview
+        var looking by remember { mutableStateOf(false) }
         Row(Modifier.fillMaxWidth().padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(width = 84.dp, height = 116.dp).clip(RoundedCornerShape(4.dp)).background(Color(0xFF15130F)),
+            Box(Modifier.size(width = 84.dp, height = 116.dp).clip(RoundedCornerShape(4.dp)).background(Color(0xFF15130F))
+                .clickable(enabled = sample != null) { looking = true; haptics.tick() },
                 contentAlignment = Alignment.Center) {
                 if (sample != null) androidx.compose.foundation.Image(sample.asImageBitmap(), null,
                     contentScale = androidx.compose.ui.layout.ContentScale.Crop, modifier = Modifier.fillMaxSize())
@@ -198,7 +208,12 @@ private fun ColumnScope.FilmShelf(body: Body, haptics: Haptics, onLoaded: () -> 
             Column(Modifier.weight(1f)) {
                 Text(filmStocks[choice].name, color = Palette.amber, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                 Text(filmStocks[choice].inspiredBy, color = Palette.dim, fontSize = 11.sp)
-                Text(if (sample != null) "your last frame on it" else "shoot a roll to see it here", color = Palette.dim, fontSize = 10.sp,
+                val rated = sampleEntry?.push?.let { if (it == 0) "at box speed" else if (it > 0) "pushed +$it" else "pulled $it" }
+                Text(when {
+                    sample == null -> "shoot a roll to see it here"
+                    atRating != null -> "your last frame on it, ${rated ?: ""} · tap to see its grain"
+                    else -> "your last frame on it${rated?.let { ", $it" } ?: ""} (none yet at this rating) · tap to see its grain"
+                }, color = Palette.dim, fontSize = 10.sp,
                     modifier = Modifier.padding(top = 4.dp))
             }
         }
@@ -214,6 +229,7 @@ private fun ColumnScope.FilmShelf(body: Body, haptics: Haptics, onLoaded: () -> 
             .clickable { body.loadRoll(choice, push); haptics.filmLoaded(); onLoaded() }.padding(14.dp), contentAlignment = Alignment.Center) {
             Text("LOAD ${filmStocks[choice].name.uppercase()}", color = Palette.leather, fontWeight = FontWeight.Bold)
         }
+    if (looking && sampleEntry != null) FilmLoupe(sampleEntry) { looking = false }
 }
 
 /** The darkroom: prints as they come out. Hold a print to see the camera's own picture. */
@@ -292,6 +308,44 @@ private fun FocusShelf(body: Body, haptics: Haptics, onBack: () -> Unit) {
                     modifier = Modifier.clip(RoundedCornerShape(4.dp)).background(Palette.amber)
                         .clickable { body.startCalibration(c); haptics.click(); onBack() }.padding(horizontal = 12.dp, vertical = 8.dp))
             }
+        }
+    }
+}
+
+
+/**
+ * A print held under the loupe to see the film's grain: full resolution, starting at 3x on the
+ * middle, pinch to go closer or back, drag to look round, tap to put it down.
+ */
+@Composable
+private fun FilmLoupe(e: DarkroomEntry, onClose: () -> Unit) {
+    androidx.activity.compose.BackHandler(onBack = onClose)
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    var big by remember(e) { mutableStateOf<android.graphics.Bitmap?>(null) }
+    androidx.compose.runtime.LaunchedEffect(e) {
+        big = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching {
+            val open: () -> java.io.InputStream? = e.uri?.let { u -> { ctx.contentResolver.openInputStream(u) } }
+                ?: e.file?.takeIf { it.exists() }?.let { f -> { f.inputStream() } } ?: return@runCatching null
+            open()?.use { android.graphics.BitmapFactory.decodeStream(it) }
+        }.getOrNull() }
+    }
+    var scale by remember { mutableStateOf(3f) }
+    var pan by remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
+    androidx.compose.ui.window.Dialog(onDismissRequest = onClose,
+        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) {
+        Box(Modifier.fillMaxSize().background(Color.Black).loupe(scale)
+            .pointerInput(Unit) { detectTapGestures(onTap = { onClose() }) }
+            .pointerInput(Unit) {
+                detectTransformGestures { _, p, z, _ ->
+                    scale = (scale * z).coerceIn(1f, 8f); pan += p
+                }
+            }, contentAlignment = Alignment.Center) {
+            val img = big ?: e.preview
+            if (img != null) androidx.compose.foundation.Image(img.asImageBitmap(), null,
+                contentScale = androidx.compose.ui.layout.ContentScale.Fit,
+                modifier = Modifier.fillMaxSize().graphicsLayer { scaleX = scale; scaleY = scale; translationX = pan.x; translationY = pan.y })
+            Text(if (big == null) "loading the full print…" else "pinch · drag · tap to put it down", color = Palette.dim, fontSize = 11.sp,
+                modifier = Modifier.align(Alignment.BottomCenter).padding(24.dp))
         }
     }
 }

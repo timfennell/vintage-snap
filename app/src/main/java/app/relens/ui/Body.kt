@@ -46,6 +46,8 @@ class DarkroomEntry(val frame: Int, val label: String, var roll: Int = 0, val st
     /** The print in the gallery (Pictures/Vintage Snap), and its DNG there. */
     var uri: android.net.Uri? = null
     var dngUri: android.net.Uri? = null
+    /** The rating it was shot at (stops pushed, + or -, or 0 at box speed); null when not known. */
+    var push: Int? = null
     /** When its development began (ms) and how long the darkroom timer was set for (s). */
     var devStart: Long = System.currentTimeMillis()
     var devSet: Float = 40f
@@ -602,6 +604,7 @@ class Body(app: Application) : AndroidViewModel(app) {
             .sortedBy { it.time }.takeLast(recent).filter { it.uri !in shown }      // only what isn't on the table yet
 
         fun note(j: org.json.JSONObject) = DarkroomEntry(j.getInt("frame"), j.optString("label"), j.getInt("roll"), j.optString("stock"), j.optBoolean("bw"))
+            .also { if (j.has("push")) it.push = j.optInt("push") }
         val loaded = ArrayList<DarkroomEntry>()
         for (src in sources) runCatching {
             fun open() = src.uri?.let { cr.openInputStream(it) } ?: src.file!!.inputStream()
@@ -895,7 +898,7 @@ class Body(app: Application) : AndroidViewModel(app) {
                 counterShows = framesShot           // the lever's stroke turns the counter (with its sound)
                 onShot()
                 busy = false
-                entry.devStart = System.currentTimeMillis(); entry.devSet = devEstimate
+                entry.devStart = System.currentTimeMillis(); entry.devSet = devEstimate; entry.push = push
                 darkroom.add(0, entry)
                 if (!developer.modelFile.exists()) {
                     entry.status = "no depth models yet: download them from the camera screen"; return@launch
@@ -904,7 +907,7 @@ class Body(app: Application) : AndroidViewModel(app) {
                     filter = filter, crop = framing.crop, focalOverLong = framing.camera.focalMM / framing.camera.sensorLongMM,
                     // the sweep's distances, measured on this very frame
                     afSamples = swept, exposureStops = stops, saveDng = dngOut, reciprocity = recip,
-                    note = org.json.JSONObject().put("roll", entry.roll).put("frame", entry.frame).put("stock", entry.stock)
+                    note = org.json.JSONObject().put("roll", entry.roll).put("frame", entry.frame).put("stock", entry.stock).put("push", push)
                         .put("bw", entry.bw).put("label", entry.label).toString()))
                 // every autofocus frame teaches the focus calibration: ARCore's measure fully, Metric3D's a third
                 if (lockRaw != null) when {

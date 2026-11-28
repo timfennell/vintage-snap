@@ -638,7 +638,7 @@ half4 main(float2 p) {
 
 /** From 2x, the view seen through a loupe (no loupe drawn: only what its glass does). */
 @Composable
-private fun Modifier.loupe(scale: Float): Modifier {
+internal fun Modifier.loupe(scale: Float): Modifier {
     if (Build.VERSION.SDK_INT < 33) return this
     val t = ((scale - 2f) / 1.5f).coerceIn(0f, 1f).let { it * it * (3 - 2 * it) }
     val shader = remember { RuntimeShader(LOUPE_AGSL) }
