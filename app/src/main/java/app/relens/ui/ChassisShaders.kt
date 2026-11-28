@@ -290,8 +290,10 @@ half4 main(float2 fragCoord) {
     float cylFade = cos(theta);
     float arcX = theta * uCylRadius + uRingOffsetPx;
     // the barrel's profile: a gentle bulge, rolling off at the rims
-    float ny = (v - 0.5) * 1.15;
-    float3 N = normalize(float3(sin(theta) * 0.85, ny, cos(theta)));
+    // a barrel: the curve round the lens's axis carries the reflection (bright bands running
+    // along the axis, changing across the curve); only a slight crown across the ring's width
+    float ny = (v - 0.5) * 0.35;
+    float3 N = normalize(float3(sin(theta), ny, cos(theta)));
     float apexDist = 1.0;
     float grooveAO = 1.0;
     float3 nPlain = N;
@@ -353,25 +355,25 @@ half4 main(float2 fragCoord) {
                   * (0.7 + 0.3 * hash(floor(float2(arcX * 0.08, v * 30.0))));
     float wear = clamp((rimWear * 0.85 + tipWear * 0.95) * organic, 0.0, 1.0);
     int fin = int(uFinish + 0.5);
-    half3 under = half3(uUnder) * evalEnvironment(N, mix(0.42, 0.05, smoothstep(0.35, 0.85, wear)));
+    half3 under = half3(uUnder) * evalEnvironment(N, mix(0.50, 0.25, smoothstep(0.35, 0.85, wear)));
     half3 col;
     if (fin == 1) {                                                        // satin silver (chrome / aluminium)
-        col = toMetal(evalEnvironment(N, 0.30)) * 0.85 + half3(0.06);
-        col = mix(col, toMetal(evalEnvironment(N, 0.08)), smoothstep(0.35, 0.9, wear) * 0.6);
+        col = toMetal(evalEnvironment(N, 0.62)) * 0.85 + half3(0.06);      // satin: the world only as soft light
+        col = mix(col, toMetal(evalEnvironment(N, 0.30)), smoothstep(0.35, 0.9, wear) * 0.6);
     } else if (fin == 2) {                                                 // antique brass: dulled, patina in the low places
-        half3 b = toBrass(evalEnvironment(N, 0.35)) * 0.85;
+        half3 b = toBrass(evalEnvironment(N, 0.60)) * 0.85;
         float pat = (1.0 - grooveAO) * 0.6 + 0.25 * eNoise(float2(arcX * 0.05, v * 6.0));
         col = mix(b, half3(0.20, 0.17, 0.09), clamp(pat, 0.0, 0.7));
-        col = mix(col, toBrass(evalEnvironment(N, 0.08)), smoothstep(0.35, 0.9, wear) * 0.7);   // rubbed bright
+        col = mix(col, toBrass(evalEnvironment(N, 0.30)), smoothstep(0.35, 0.9, wear) * 0.7);   // rubbed bright
     } else if (fin == 3) {                                                 // matte black plastic
         col = half3(0.022, 0.022, 0.024) + evalEnvironment(N, 0.7) * 0.05;
     } else {
-        half3 e = evalEnvironment(N, 0.30);
+        half3 e = evalEnvironment(N, 0.50);
         half3 en = half3(0.014, 0.015, 0.017) + e * e * 0.16;
         col = mix(en, under, smoothstep(0.20, 0.48, wear));
         if (fin == 4) {                                                    // zebra: satin bands between the black
             float band = step(0.5, fract(v * 3.0 + 0.17));
-            col = mix(col, toMetal(evalEnvironment(N, 0.28)) * 0.85 + half3(0.05), band);
+            col = mix(col, toMetal(evalEnvironment(N, 0.60)) * 0.85 + half3(0.05), band);
         }
     }
     col *= grooveAO * (0.25 + 0.75 * cylFade);
