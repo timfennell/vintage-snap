@@ -372,7 +372,8 @@ half4 main(float2 fragCoord) {
         half3 en = half3(0.014, 0.015, 0.017) + e * e * 0.16;
         col = mix(en, under, smoothstep(0.20, 0.48, wear));
         if (fin == 4) {                                                    // zebra: satin bands between the black
-            float band = step(0.5, fract(v * 3.0 + 0.17));
+            // zebra, as the real ones: the scale band black, the grip band satin silver
+            float band = smoothstep(0.70 - uPx * 2.0, 0.70 + uPx * 2.0, v);
             col = mix(col, toMetal(evalEnvironment(N, 0.60)) * 0.85 + half3(0.05), band);
         }
     }
