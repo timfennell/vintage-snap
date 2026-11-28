@@ -299,6 +299,9 @@ half4 main(float2 p) {
     }
     float plane = focusD + dot(p - focus, dir) * dPerPx;
     float r = min(max(abs(d - plane) - halfDof, 0.0) * rPerD, maxR);
+    // the split-image spot and microprism collar sit on the focusing screen itself: never blurred
+    float pc = length(p - size * 0.5) / (min(size.x, size.y) * 0.085);
+    r *= smoothstep(1.85, 2.15, pc);
     if (r < 0.6) return image.eval(p);
     half4 acc = half4(0);
     float turn = fract(sin(dot(floor(p), float2(12.9898, 78.233))) * 43758.5453) * 6.2832;
