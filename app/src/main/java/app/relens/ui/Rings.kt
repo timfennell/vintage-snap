@@ -22,6 +22,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
@@ -81,13 +82,22 @@ fun BarrelRing(
     val engraved = remember(labels, style) { HashMap<Pair<Int, Color>, androidx.compose.ui.graphics.ImageBitmap>() }   // (not keyed on the colour lambda: it's new each recomposition)
     val wear = remember(labels.size, caption) { Wear.make(labels.size, caption.hashCode()) }
     val barrel = remember { if (android.os.Build.VERSION.SDK_INT >= 33) android.graphics.RuntimeShader(BARREL_CYLINDER_AGSL) else null }
+    val sideBlur = remember { if (android.os.Build.VERSION.SDK_INT >= 33) android.graphics.RuntimeShader(SIDE_BLUR_AGSL) else null }
 
     Canvas(
         modifier
             .fillMaxWidth()
             .height(height)
             // its own cached layer: re-rendered only when the ring itself changes, not with every camera frame
-            .graphicsLayer { compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen }
+            .graphicsLayer {
+                compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen
+                // a close look at a barrel: sharp at the index, softening toward the sides
+                if (sideBlur != null) {
+                    sideBlur.setFloatUniform("size", size.width, size.height)
+                    sideBlur.setFloatUniform("maxBlur", 2.2f * density)
+                    renderEffect = android.graphics.RenderEffect.createRuntimeShaderEffect(sideBlur, "image").asComposeRenderEffect()
+                }
+            }
             .pointerInput(labels) {
                 val step = spacing.toPx()
                 detectHorizontalDragGestures(
@@ -352,3 +362,23 @@ fun mLabel(m: Float): String = when {
     m < 1 -> "%.2f".format(m).trimEnd('0').trimEnd('.')
     else -> "%.1f".format(m).trimEnd('0').trimEnd('.')
 }
+
+
+/** A blur that grows from nothing at the middle to [maxBlur] at the sides (along the ring). */
+private const val SIDE_BLUR_AGSL = """
+uniform shader image;
+uniform float2 size;
+uniform float maxBlur;
+half4 main(float2 p) {
+    float x = abs(p.x - size.x * 0.5) / (size.x * 0.5);
+    float b = maxBlur * smoothstep(0.18, 1.0, x) * smoothstep(0.18, 1.0, x);
+    b *= smoothstep(0.20, 0.32, p.y / size.y);                   // the caption strip along the top stays sharp
+    if (b < 0.3) return image.eval(p);
+    half4 acc = half4(0);
+    for (int i = -3; i <= 3; i++) {
+        float o = float(i) / 3.0 * b;
+        acc += image.eval(p + float2(o, o * 0.25)) * (1.0 - abs(float(i)) * 0.15);
+    }
+    return acc / 5.2;
+}
+"""
