@@ -200,7 +200,9 @@ fun CameraScreen(body: Body, haptics: Haptics, openBag: () -> Unit, openFilm: ()
                         if (lens.movement is Movement.Tilt) Movements.tiltDioptres(lens, floatArrayOf(body.tiltX, body.tiltY)) else floatArrayOf(0f, 0f),
                         body.focusX, body.focusY, body.finderFocusD, lens.focalMM, body.fNumber)
                     // the split-image spot and microprism collar at the centre
-                    .splitPrism(prismShift, lens.focalMM, lens.maxAperture))
+                    .splitPrism(prismShift, lens.focalMM, lens.maxAperture)
+                    // an effect filter on the lens: its stars, glow or fog, seen in the finder
+                    .filterFx(body.filter))
                 GroundGlass(Modifier.fillMaxSize())
                 // Taps and drags over the finder (a separate layer, so the view's own transform doesn't move them).
                 Box(Modifier.fillMaxSize()

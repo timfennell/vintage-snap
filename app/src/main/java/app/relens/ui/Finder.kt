@@ -1,6 +1,7 @@
 package app.relens.ui
 
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.composed
 import androidx.compose.foundation.layout.size
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.drawscope.scale
@@ -511,5 +512,81 @@ half4 main(float2 p) {
     half3 add = bloom(p, dist);
     if (dist < wall) add += walls(p, dist) * smoothstep(wall, wall * 0.6, dist);
     return half4(srgb(add) * 0.32, 1.0);        // subtle
+}
+"""
+
+/**
+ * An effect filter seen through the finder (Android 13+): star and cross screens throwing spikes
+ * off bright points (rainbow ones for the diffractors), soft and glow filters blooming the
+ * highlights and melting edges, fog filters veiling it. Only drawn while such a filter is on.
+ */
+fun Modifier.filterFx(filter: app.relens.optics.LensFilter): Modifier {
+    if (Build.VERSION.SDK_INT < 33 || !filter.hasEffect) return this
+    return this.composed {
+        val sh = androidx.compose.runtime.remember { RuntimeShader(FILTER_FX_AGSL) }
+        graphicsLayer {
+            sh.setFloatUniform("size", size.width, size.height)
+            sh.setFloatUniform("axes", filter.starPoints / 2f)          // lines through each point: 2 spikes = 1 line
+            sh.setFloatUniform("starAmt", filter.starStrength)
+            sh.setFloatUniform("spectral", if (filter.spectral) 1f else 0f)
+            sh.setFloatUniform("glow", filter.glow)
+            sh.setFloatUniform("soften", filter.soften)
+            sh.setFloatUniform("veil", filter.veil)
+            renderEffect = RenderEffect.createRuntimeShaderEffect(sh, "image").asComposeRenderEffect()
+        }
+    }
+}
+
+private const val FILTER_FX_AGSL = """
+uniform shader image;
+uniform float2 size;
+uniform float axes;        // star lines through each point (1 = two spikes, 2 = four, 3 = six, 4 = eight)
+uniform float starAmt;
+uniform float spectral;
+uniform float glow;
+uniform float soften;
+uniform float veil;
+
+half3 hl(half3 c) { float l = dot(c, half3(0.2126, 0.7152, 0.0722)); return c * smoothstep(0.72, 1.0, l); }
+
+half4 main(float2 p) {
+    half3 col = image.eval(p).rgb;
+    float s = min(size.x, size.y);
+    // soft: a little of a small blur; glow: the highlights spread wide
+    if (soften > 0.0 || glow > 0.0) {
+        half3 sm = half3(0); half3 gl = half3(0);
+        for (int i = 0; i < 8; i++) {
+            float a = float(i) * 0.785398;
+            float2 d = float2(cos(a), sin(a));
+            sm += image.eval(p + d * s * 0.006).rgb;
+            gl += hl(image.eval(p + d * s * 0.025).rgb) + hl(image.eval(p + d * s * 0.05).rgb) * 0.6;
+        }
+        col = mix(col, sm / 8.0, soften);
+        col += gl / 8.0 * glow * 0.9;
+    }
+    // star and cross screens: each bright point throws spikes along the filter's lines
+    if (axes > 0.0 && starAmt > 0.0) {
+        half3 st = half3(0);
+        int n = int(axes + 0.5);
+        for (int k = 0; k < 4; k++) {
+            if (k >= n) break;
+            float a = 3.14159 * float(k) / float(n) + 0.35;
+            float2 d = float2(cos(a), sin(a));
+            for (int j = 1; j <= 7; j++) {
+                float t = float(j) / 7.0;
+                float len = s * 0.12 * t;
+                half3 b = hl(image.eval(p + d * len).rgb) + hl(image.eval(p - d * len).rgb);
+                half3 tint = spectral > 0.5 ? half3(0.5 + 0.5 * cos(6.2832 * (t + 0.0)), 0.5 + 0.5 * cos(6.2832 * (t + 0.33)), 0.5 + 0.5 * cos(6.2832 * (t + 0.67))) * 1.4 : half3(1.0);
+                st += b * tint * (1.0 - t) * (1.0 - t);
+            }
+        }
+        col += st * starAmt * 0.22;
+    }
+    // fog: a veil of light over it, contrast down
+    if (veil > 0.0) {
+        float l = dot(col, half3(0.2126, 0.7152, 0.0722));
+        col = mix(col, half3(l) * 0.6 + half3(0.32), veil * 0.55);
+    }
+    return half4(col, 1.0);
 }
 """
