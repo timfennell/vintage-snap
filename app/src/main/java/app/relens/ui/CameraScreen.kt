@@ -160,10 +160,11 @@ fun CameraScreen(body: Body, haptics: Haptics, openBag: () -> Unit, openFilm: ()
     if (!(body.busy || body.sweeping)) heldM = liveM
     val shownM = ringM ?: heldM
     var eyeTop by remember { mutableStateOf(Offset.Zero) }
+    // the finder's glow reaches up behind the status bar (edge to edge, as the light table's glass does)
     Column(Modifier.portraitBody().fillMaxSize().background(Palette.leather)
-        .statusBarsPadding().navigationBarsPadding()) {
+        .navigationBarsPadding()) {
       Box(Modifier.weight(1f).onGloballyPositioned { eyeTop = it.boundsInRoot().topLeft }) {
-      Column(Modifier.fillMaxSize().eyepiece(glass?.translate(-eyeTop), wall = 12.dp)) {
+      Column(Modifier.fillMaxSize().eyepiece(glass?.translate(-eyeTop), wall = 12.dp).statusBarsPadding()) {
         // ---- top plate: what's mounted and loaded, the frame counter ----
         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f).clickable { openBag() }) {
