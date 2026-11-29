@@ -61,8 +61,10 @@ object RollEnds {
                 FloatArray(n) { coarse[it] * 0.03f }
             }
             // the line itself: a few pixels torn, a soft blur of a few percent hazy
-            soft = if (torn) 1.5f / len + 0.002f else 0.025f + rnd.nextFloat() * 0.04f
-            haze = 0.05f + rnd.nextFloat() * 0.10f            // the faint spill past it
+            // shot early in the loading, more light got round: a more diffuse line and more spill; late, a crisper one
+            val early = if (kind == Kind.FirstFrame) amount.coerceIn(0f, 1f) else 0.5f
+            soft = if (torn) 1.5f / len + 0.002f else (0.025f + rnd.nextFloat() * 0.04f) * (0.55f + 0.9f * early)
+            haze = (0.05f + rnd.nextFloat() * 0.10f) * (0.6f + 0.8f * early)   // the faint spill past it
         }
         /** Into [out]: the fog's (or the cut's) strength 0..1 at (x, y), and the bare line's t (the fringe's colour). */
         fun at(x: Int, y: Int, out: FloatArray) {
