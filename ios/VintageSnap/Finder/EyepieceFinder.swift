@@ -50,6 +50,8 @@ struct FinderMovement: Equatable {
     var dofPreview = false
     /// The lens wide open (the split prism sees it so).
     var maxAperture: Float = 2
+    /// The lens's breathing at its focus: the field narrows (>1) or widens (Android 0.1.21).
+    var breathe: Float = 1
     /// An effect filter's look in the finder: (star lines, strength, spectral, glow, soften, veil).
     var effects = [Float](repeating: 0, count: 6)
 }
@@ -105,6 +107,14 @@ struct EyepieceFinder: UIViewRepresentable {
         var movement = FinderMovement()
         var live: LiveFrames?
         var depth: LiveDepth?
+        /// The breathing shown, eased toward the lens's (a spring in Android).
+        private var shownBreathe: Float = 1
+        /// The field scaled about its centre by the breathing, kept inside the picture.
+        static func breathed(_ r: SIMD4<Float>, _ k: Float) -> SIMD4<Float> {
+            let w = min(r.z / k, 1), h = min(r.w / k, 1)
+            let cx = r.x + r.z / 2, cy = r.y + r.w / 2
+            return SIMD4(min(max(cx - w / 2, 0), 1 - w), min(max(cy - h / 2, 0), 1 - h), w, h)
+        }
         private var prismShift: Float = 0
         private lazy var noDepth: MTLTexture = GPU.shared.texture(1, 1, .r32Float, usage: .shaderRead)
         private lazy var pipeline: MTLRenderPipelineState = {
@@ -121,6 +131,7 @@ struct EyepieceFinder: UIViewRepresentable {
         func draw(in view: MTKView) {
             guard let pass = view.currentRenderPassDescriptor, let drawable = view.currentDrawable,
                   let cb = GPU.shared.queue.makeCommandBuffer(), let enc = cb.makeRenderCommandEncoder(descriptor: pass) else { return }
+            shownBreathe += (movement.breathe - shownBreathe) * 0.15
             if let tex = live?.texture ?? texture {
                 let scale = view.drawableSize.width / max(view.bounds.width, 1)
                 let m = Float(margin * scale)
@@ -138,7 +149,7 @@ struct EyepieceFinder: UIViewRepresentable {
                                   wall: Float(12 * scale), corner: Float(corner * scale), warp: warp, warpFZ: warpFZ,
                                   focus: movement.focus * SIMD2(gw, gh), dir: g > 1e-4 ? movement.tiltD / g : SIMD2(1, 0),
                                   dPerPx: g > 1e-4 ? g / hd : 0, rPerD: rPerD, maxR: longPx * 0.02, halfDof: 1.5 / max(rPerD, 1e-3),
-                                  uvRect: live?.texture != nil ? live!.uvRect : SIMD4(0, 0, 1, 1))
+                                  uvRect: Self.breathed(live?.texture != nil ? live!.uvRect : SIMD4(0, 0, 1, 1), shownBreathe))
                 let ld = depth?.state
                 let uvr = live?.uvRect ?? SIMD4(0, 0, 1, 1)
                 let focusD: Float? = movement.focusM.map { $0.isInfinite ? (ld?.farD ?? 0) : 1 / $0 }

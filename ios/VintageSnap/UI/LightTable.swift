@@ -35,15 +35,22 @@ struct LightTable: View {
         var labels: [(at: CGPoint, text: String)] = []
         init(mm: CGFloat, top: CGFloat, strips: [Strip]) {
             self.mm = mm; self.top = top
-            let dayLabel: CGFloat = 14, row = (6 * 38 + 4 + 10) * mm
-            var y = top, col = 0, lastDay: String?
+            // Masonry (Android 0.1.21): four columns, each strip down the shortest so far, so short
+            // strips don't leave gaps; a new day starts under the longest, with its label
+            let cols = 4, dayLabel: CGFloat = 14
+            var colY = [CGFloat](repeating: top, count: cols)
+            var lastDay: String?
             for st in strips {
                 if st.day != lastDay {
-                    if lastDay != nil { y += row }
-                    labels.append((CGPoint(x: 6 * mm, y: y), st.dayName)); y += dayLabel * mm; col = 0; lastDay = st.day
-                } else if col == 3 { col = 0; y += row }
-                rects.append(CGRect(x: (6 + CGFloat(col) * 41) * mm, y: y, width: 35 * mm, height: (CGFloat(st.frames.count) * 38 + 4) * mm))
-                col += 1
+                    let y = lastDay != nil ? colY.max()! + 6 * mm : top
+                    labels.append((CGPoint(x: 4 * mm, y: y), st.dayName))
+                    colY = [CGFloat](repeating: y + dayLabel * mm, count: cols); lastDay = st.day
+                }
+                var c = 0
+                for k in 1..<cols where colY[k] < colY[c] - 0.5 { c = k }
+                let len = (CGFloat(st.frames.count) * 38 + 4) * mm
+                rects.append(CGRect(x: (4 + CGFloat(c) * 39) * mm, y: colY[c], width: 35 * mm, height: len))
+                colY[c] += len + 3 * mm
             }
         }
         func strip(_ i: Int, _ n: Int) -> CGRect { rects[i] }
@@ -75,7 +82,7 @@ struct LightTable: View {
     var body: some View {
         GeometryReader { geo in
             let st = strips
-            let layout = Layout(mm: geo.size.width / (3 * 35 + 4 * 6), top: 90, strips: st)
+            let layout = Layout(mm: geo.size.width / (4 * 35 + 5 * 4), top: 90, strips: st)
             ZStack(alignment: .top) {
                 TimelineView(.animation(paused: !model.busy)) { tl in
                 Canvas { ctx, size in
@@ -282,6 +289,7 @@ struct LightTable: View {
         let edge = first.bw ? Color(hex: 0xCCCCCC, alpha: 0.85) : Color(hex: 0xFFB34D, alpha: 0.85)
         let font = Font.system(size: 1.5 * mm, weight: .bold, design: .monospaced)
         var side = c
+        side.clip(to: Path(r))                                // the stock name stays on its strip
         side.translateBy(x: r.minX + 0.5 * mm, y: r.minY + 3 * mm); side.rotate(by: .degrees(90))
         var x: CGFloat = 0
         while x < r.height - 10 * mm {

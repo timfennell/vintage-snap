@@ -6,6 +6,8 @@ import SwiftUI
 /// rim; it turns 240 degrees a frame (counter-clockwise on screen) as the film winds on.
 struct FilmWinder: View {
     let frame: Int
+    /// The film's run out: the crank stops short (Android 0.1.21).
+    var ended = false
     let onTap: () -> Void
     @State private var turn: Double = 0
     var body: some View {
@@ -15,8 +17,9 @@ struct FilmWinder: View {
         }
         .contentShape(Circle())
         .onTapGesture(perform: onTap)
-        .onAppear { turn = Double(frame) * 240 }
-        .onChange(of: frame) { _, f in withAnimation(.timingCurve(0.4, 0, 0.2, 1, duration: 0.6).delay(0.5)) { turn = Double(f) * 240 } }
+        .onAppear { turn = Double(frame) * 240 - (ended ? 160 : 0) }
+        .onChange(of: frame) { _, f in withAnimation(.timingCurve(0.4, 0, 0.2, 1, duration: 0.6).delay(0.5)) { turn = Double(f) * 240 - (ended ? 160 : 0) } }
+        .onChange(of: ended) { _, e in withAnimation(.timingCurve(0.4, 0, 0.2, 1, duration: 0.6).delay(0.5)) { turn = Double(frame) * 240 - (e ? 160 : 0) } }
     }
     private struct Knob: View, Animatable {
         var angle: Double
@@ -193,7 +196,7 @@ struct IsoDrum: View {
     let ei: Float
     @ObservedObject var env = ChassisEnv.shared
     @State private var roll: Double = 0
-    private static let speeds = [6, 12, 25, 50, 64, 100, 125, 160, 200, 250, 320, 400, 500, 640, 800, 1000, 1250, 1600, 3200, 6400, 12800]
+    private static let speeds = [6, 12, 20, 25, 40, 50, 64, 80, 100, 125, 160, 200, 250, 320, 400, 500, 640, 800, 1000, 1250, 1600, 3200, 6400, 12800]
     private var idx: Int { Self.speeds.indices.min { abs(log(Float(Self.speeds[$0])) - log(max(ei, 1))) < abs(log(Float(Self.speeds[$1])) - log(max(ei, 1))) } ?? 0 }
     var body: some View {
         ZStack {

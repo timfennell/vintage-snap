@@ -10,7 +10,8 @@ import Metal
 enum LinearDNG {
     private static let strip = 128
 
-    static func write(_ tex: MTLTexture, to url: URL, make: String, model: String, software: String) throws {
+    /// `mask`: a roll end, applied to the linear picture as to the print (Android 0.1.22).
+    static func write(_ tex: MTLTexture, to url: URL, mask: RollEnds.Mask? = nil, make: String, model: String, software: String) throws {
         let w = tex.width, h = tex.height
         let stripCount = (h + strip - 1) / strip
         let stripBytes = (0..<stripCount).map { min(strip, h - $0 * strip) * w * 6 }
@@ -80,7 +81,12 @@ enum LinearDNG {
         for y in 0..<h {
             row.withUnsafeMutableBytes { tex.getBytes($0.baseAddress!, bytesPerRow: w * 8, from: MTLRegionMake2D(0, y, w, 1), mipmapLevel: 0) }
             for x in 0..<w { for c in 0..<3 {
-                let f = Float(row[x * 4 + c])
+                var f = Float(row[x * 4 + c])
+                if let m = mask {
+                    var v3 = SIMD3(Float(row[x * 4]), Float(row[x * 4 + 1]), Float(row[x * 4 + 2]))
+                    m.applyLinear(x, y, &v3)
+                    f = v3[c]
+                }
                 let v = Float16(f.isNaN ? 0 : min(max(f, 0), 65504)).bitPattern
                 bytes[(x * 3 + c) * 2] = UInt8(v & 0xff); bytes[(x * 3 + c) * 2 + 1] = UInt8(v >> 8)
             } }

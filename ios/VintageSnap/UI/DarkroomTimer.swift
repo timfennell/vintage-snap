@@ -76,17 +76,6 @@ enum DarkroomTimer {
         g.draw(Image(decorative: core.dial, scale: 1), in: rect)
         var add = g; add.blendMode = .plusLighter; add.opacity = breathe
         add.draw(Image(decorative: glow.dial, scale: 1), in: rect)
-        // three painted marks on the case by the switch, at the lower right: a crooked little row
-        var marks = g
-        marks.addFilter(.blur(radius: max(r * 0.006, 0.3)))
-        marks.opacity = 235 / 255 * breathe
-        let markColour = Color(red: Double(LR) * 0.9, green: Double(LG) * 0.9, blue: Double(LB) * 0.9)
-        for (dx, dy, a) in [(0.70, 0.905, 18.0), (0.825, 0.85, 24.0), (0.95, 0.91, 14.0)] {
-            var m = marks
-            m.translateBy(x: dx * r, y: dy * r); m.rotate(by: .degrees(a))
-            let h = r * 0.026
-            m.fill(Path(CGRect(x: -h, y: -h, width: 2 * h, height: 2 * h)), with: .color(markColour))
-        }
         let left = max(remaining, 0)
         for (s, cImg, gImg) in [((left / 60).truncatingRemainder(dividingBy: 60), core.minute, glow.minute),
                                 (left.truncatingRemainder(dividingBy: 60), core.second, glow.second)] {

@@ -181,13 +181,36 @@ final class BodyModel: ObservableObject {
         if let t = env["VS_TILT"].flatMap(Float.init) { tiltY = t }
         if let m = env["VS_SHIFT"].flatMap(Float.init) { shiftY = m }
         if let t = env["VS_SHUTTER"], let i = shutterSpeeds.firstIndex(where: { $0.label == t }) { shutterPos = Float(i) }
+        rollEnded = framesLeft <= 0; endOffered = rollEnded
         loadPrints()
     }
 
     var lens: Lens { bag[min(lensIndex, bag.count - 1)] }
     var stock: FilmStock { filmStocks[min(stockIndex, filmStocks.count - 1)] }
     var filter: LensFilter { lensFilters[min(filterIndex, lensFilters.count - 1)] }
-    var framesLeft: Int { stock.exposures - framesShot }
+    /// A roll's extra frames squeezed past the box count (Android 0.1.21: 0, 1 or 2, chosen at loading;
+    /// the counter doesn't tell, so they're a surprise).
+    @Published private(set) var rollExtra: Int = UserDefaults.standard.object(forKey: "extra") as? Int ?? 1
+    var framesLeft: Int { stock.exposures + rollExtra - framesShot }
+    /// What the frames LED shows: the box count left.
+    var framesShown: Int { max(0, stock.exposures - framesShot) }
+    /// The film's run out: the winder stops short, and the film shelf is offered once.
+    @Published var rollEnded = false
+    var endOffered = false
+    /// How much the mounted lens breathes at its focus (Android 0.1.21): its field narrows (>1) or
+    /// widens as it focuses closer, by its breathing over the magnification; the finder shows it and
+    /// the print is cropped as it showed.
+    func breathing(crop: Float) -> Float {
+        #if targetEnvironment(macCatalyst)
+        let live: Float? = nil
+        #else
+        let live = rig.focusDioptres
+        #endif
+        let d = max(focusM.map { $0.isInfinite ? 0 : 1 / $0 } ?? live ?? 0, 0)
+        let fd = lens.focalMM * d
+        let mag = fd < 900 ? fd / (1000 - fd) : 9
+        return min(max(1 + lens.breathing * mag, max(0.5, 1 / max(crop, 0.01))), 2)
+    }
     var ratedEI: Float { stock.iso * pow(2, Float(push)) }
 
     /// The f-number under the aperture ring's index (between clicks the iris moves evenly in stops).
@@ -295,10 +318,26 @@ final class BodyModel: ObservableObject {
         #endif
     }
 
-    func load(stock index: Int, push p: Int) {
+    /// The film going in (Android 0.1.22): the loading's sound, its start and end. A first frame shot
+    /// before it's done is fogged, the more the sooner.
+    private var loadingFrom = Date.distantPast, loadingUntil = Date.distantPast
+    private func loadingLeft() -> Float {
+        let now = Date()
+        guard now < loadingUntil, loadingUntil > loadingFrom else { return 0 }
+        return Float(loadingUntil.timeIntervalSince(now) / loadingUntil.timeIntervalSince(loadingFrom))
+    }
+
+    /// `silent`: a roll that loads itself when the last one runs out (no sound, so never fogged).
+    func load(stock index: Int, push p: Int, silent: Bool = false) {
         stockIndex = index; push = p; framesShot = 0; counterShows = 0; roll += 1
+        rollExtra = [0, 1, 1, 2].randomElement()!; rollEnded = false; endOffered = false
         prefs.set(index, forKey: "stock"); prefs.set(p, forKey: "push"); prefs.set(0, forKey: "frames"); prefs.set(roll, forKey: "roll")
-        Feel.shared.play(.film)
+        prefs.set(rollExtra, forKey: "extra")
+        loadingFrom = .distantPast; loadingUntil = .distantPast
+        if !silent {
+            let ms = Feel.shared.play(.film)
+            loadingFrom = Date(); loadingUntil = loadingFrom.addingTimeInterval(ms / 1000)
+        }
     }
 
     func toggleMark(_ p: PrintEntry) {
@@ -540,7 +579,7 @@ final class BodyModel: ObservableObject {
     func shoot() {
         if busy { return }
         // the end of the roll: a fresh one of the same stock and rating, this frame its first (Android 0.1.16)
-        if framesLeft <= 0 { load(stock: stockIndex, push: push) }
+        if framesLeft <= 0 { load(stock: stockIndex, push: push, silent: true) }
         #if targetEnvironment(macCatalyst)
         guard !frames.isEmpty, let fr = framing else { message = "no camera frames this lens"; return }
         #else
@@ -550,6 +589,9 @@ final class BodyModel: ObservableObject {
         Feel.shared.fire(shutterSeconds: shutterSeconds)
         busy = true; message = nil
         devStart = Date(); devSet = devEstimate
+        ChassisEnv.shared.holdThroughCapture()           // the reflected world keeps its scene while the preview is black
+        let breathe = breathing(crop: fr.crop)            // the view as the finder showed it
+        let fogLeft = framesShot == 0 ? loadingLeft() : 0  // shot while the film was still going in
         #if targetEnvironment(macCatalyst)
         let frame = frames[frameIndex]
         let negative = frame.raw16
@@ -560,7 +602,7 @@ final class BodyModel: ObservableObject {
         #endif
         let jpeg = negative.deletingPathExtension().appendingPathExtension("jpg")
         var job = DevelopJob(jpeg: jpeg, raw16: negative, focusX: focusX, focusY: focusY, lens: lens, fNumber: fNumber,
-                             crop: fr.crop, focalOverLong: focalOverLong, focusM: focusM,
+                             crop: fr.crop * breathe, focalOverLong: focalOverLong, focusM: focusM,
                              // `VS_STOPS`: develop at these stops, for checks (Android's redevelop uses 0)
                              exposureStops: ProcessInfo.processInfo.environment["VS_STOPS"].flatMap(Float.init) ?? sceneEV.map { exposureStops($0) } ?? 0,
                              tiltDeg: SIMD2(tiltX, tiltY), shiftMM: SIMD2(shiftX, shiftY),
@@ -584,6 +626,11 @@ final class BodyModel: ObservableObject {
         let label = "Roll \(roll) · frame \(framesShot + 1) · \(lens.name) f/\(fLabel(fNumber))" + move + (filter.group == "none" ? "" : " + \(filter.name)") + " · \(stock.name)"
         framesShot += 1; prefs.set(framesShot, forKey: "frames")
         let (r, f) = (roll, framesShot)
+        // the roll's ends: the first frame's light leak; the squeezed-in last frame's tail, now and then
+        let endKind: RollEnds.Kind = f == 1 && fogLeft > 0 ? .firstFrame
+            : (rollExtra > 0 && f == stock.exposures + rollExtra && (r * 31 + f) % 5 < 3 ? .tail : .none)
+        let endSeed = Int64(r) * 1_000_003 + Int64(f), endBW = stock.blackAndWhite
+        if framesLeft <= 0 { rollEnded = true }           // the crank stops: the film's run out
         let wantDng = dngOut, wantRaw = rawOut, stockName = stock.name, lensName = lens.name, rated = push
         var info = PrintInfo(roll: r, frame: f, label: label, stock: stock.name, bw: stock.blackAndWhite, source: jpeg.path, crop: fr.crop)
         // the ring as set (infinity as -1; nil: autofocus) and where the phone's lens stood
@@ -605,11 +652,13 @@ final class BodyModel: ObservableObject {
             do {
                 let res = try Self.developer.develop(job)
                 let note = PrintNote(roll: r, frame: f, stock: info.stock, label: label, bw: info.bw, push: rated)
-                let (img, url) = try Self.savePrint(res.print, roll: r, frame: f, note: note, lens: lensName)
+                let mask = endKind == .none ? nil
+                    : RollEnds.Mask(kind: endKind, w: res.print.width, h: res.print.height, seed: endSeed, bw: endBW, amount: fogLeft)
+                let (img, url) = try Self.savePrint(res.print, roll: r, frame: f, note: note, lens: lensName, mask: mask)
                 Self.dumpForChecks(res, negative: negative)
                 try? JSONEncoder().encode(info).write(to: url.deletingPathExtension().appendingPathExtension("json"))
                 if wantDng {
-                    try? LinearDNG.write(res.linear, to: url.deletingPathExtension().appendingPathExtension("dng"),
+                    try? LinearDNG.write(res.linear, to: url.deletingPathExtension().appendingPathExtension("dng"), mask: mask,
                                          make: "Vintage Snap", model: lensName, software: "Vintage Snap (\(stockName))")
                 }
                 var assetID: String? = nil
@@ -647,6 +696,7 @@ final class BodyModel: ObservableObject {
                     if let st = self.devStart { self.devEstimate = 0.6 * self.devEstimate + 0.4 * Float(Date().timeIntervalSince(st)) }
                     self.devStart = nil
                     self.busy = false
+                    ChassisEnv.shared.holdThroughCapture()     // ...and while the camera comes back
                 }
             } catch {
                 await MainActor.run { self.message = "development failed: \(error.localizedDescription)"; self.busy = false }
@@ -773,11 +823,13 @@ final class BodyModel: ObservableObject {
         return d
     }
 
-    nonisolated private static func savePrint(_ tex: MTLTexture, roll: Int, frame: Int, note: PrintNote, lens: String) throws -> (CGImage, URL) {
+    nonisolated private static func savePrint(_ tex: MTLTexture, roll: Int, frame: Int, note: PrintNote, lens: String,
+                                              mask: RollEnds.Mask? = nil) throws -> (CGImage, URL) {
         let w = tex.width, h = tex.height
         var px = [Float16](repeating: 0, count: w * h * 4)
         px.withUnsafeMutableBytes { tex.getBytes($0.baseAddress!, bytesPerRow: w * 8, from: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0) }
         var bytes = px.map { UInt8(min(max(Float($0) * 255 + 0.5, 0), 255)) }
+        mask?.apply(&bytes)
         let cs = CGColorSpace(name: CGColorSpace.sRGB)!
         let img = bytes.withUnsafeMutableBytes { p -> CGImage? in
             CGContext(data: p.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: cs,

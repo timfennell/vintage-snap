@@ -56,17 +56,20 @@ final class Feel {
         }
     }
 
-    func play(_ e: Event, volume: Float = 1) {
-        guard let list = takes[e], !list.isEmpty else { return }
+    /// Plays a take; returns its length as it plays, ms (Android 0.1.22: the film's loading time).
+    @discardableResult
+    func play(_ e: Event, volume: Float = 1) -> Double {
+        guard let list = takes[e], !list.isEmpty else { return 0 }
         var i = Int.random(in: 0..<list.count)
         if list.count > 1 && i == last[e] { i = (i + 1) % list.count }
         last[e] = i
-        guard let p = try? AVAudioPlayer(contentsOf: list[i]) else { return }
+        guard let p = try? AVAudioPlayer(contentsOf: list[i]) else { return 0 }
         p.volume = volume * Float.random(in: 0.85...1)
         p.enableRate = true; p.rate = Float.random(in: 0.96...1.04)
         p.play()
         players.removeAll { !$0.isPlaying }
         players.append(p)
+        return p.duration / Double(p.rate) * 1000
     }
 
     /// The shutter at its speed (VC Sounds.fire): the release recorded nearest in stops, at rate

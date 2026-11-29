@@ -42,6 +42,13 @@ struct BodyView: View {
         .frame(maxWidth: 460)                      // a phone's proportions on a wide screen
         .frame(maxWidth: .infinity)
         .background(Palette.leather.ignoresSafeArea())
+        // the film's run out: after a moment, the film shelf (once a roll)
+        .onChange(of: b.rollEnded) { _, ended in
+            guard ended, !b.endOffered else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) {
+                if b.rollEnded && !b.endOffered { b.endOffered = true; sheet = .film }
+            }
+        }
         .onChange(of: scenePhase) { _, phase in
             #if !targetEnvironment(macCatalyst)
             // the camera stops in the background and starts again on return (Android 0.1.7)
@@ -150,6 +157,7 @@ struct BodyView: View {
                 tiltD: Movements.tiltDioptres(lens, SIMD2(b.tiltX, b.tiltY)),
                 focus: SIMD2(b.focusX, b.focusY), focalMM: lens.focalMM, fNumber: b.fNumber,
                 focusM: b.focusM, dofPreview: b.dofPreview, maxAperture: lens.maxAperture,
+                breathe: b.breathing(crop: b.framing?.crop ?? 1),
                 effects: b.filter.hasEffect ? [Float(b.filter.starPoints) / 2, b.filter.starStrength, b.filter.spectral ? 1 : 0,
                                                b.filter.glow, b.filter.soften, b.filter.veil] : [0, 0, 0, 0, 0, 0]), live: liveFrames(b), depth: b.liveDepth)
                 .padding(-180).allowsHitTesting(false))
@@ -227,7 +235,7 @@ struct BodyView: View {
                 Text("LiDAR").font(.system(size: 10, weight: .bold, design: .monospaced)).foregroundColor(Color(hex: 0x3CFF7A))
                     .shadow(color: Color(hex: 0x3CFF7A).opacity(0.7), radius: 3)
             }
-            Spacer(); SevenSegment(value: "\(b.framesLeft)", cells: 2)
+            Spacer(); SevenSegment(value: "\(b.framesShown)", cells: 2)
             Spacer()
         }
     }
@@ -311,7 +319,7 @@ struct BodyView: View {
                 Rectangle().fill(env.shader("brushedSteel", geo.size))
                 // the edge where it meets the barrel: a dark seam and a faint lit lip
                 VStack(spacing: 0) { Color.black.opacity(0.7).frame(height: 1); Color.white.opacity(0.25).frame(height: 0.5); Spacer() }
-                FilmWinder(frame: b.counterShows) { sheet = .film; feel.click() }
+                FilmWinder(frame: b.counterShows, ended: b.rollEnded) { sheet = .film; feel.click() }
                     .frame(width: 92, height: 92).position(x: W * 0.125, y: mid)
                 FilmPlaneMark().frame(width: 22, height: 14).position(x: W * 0.125 + 42, y: mid + 46)
                 #if targetEnvironment(macCatalyst)

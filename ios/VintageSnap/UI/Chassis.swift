@@ -23,6 +23,9 @@ final class ChassisEnv: ObservableObject {
     #endif
     private var sampler: Timer?
     private var darkRun = 0
+    /// Through a capture the preview goes black: the reflected world keeps its scene (Android 0.1.21).
+    private var blindUntil = Date.distantPast
+    func holdThroughCapture() { blindUntil = Date().addingTimeInterval(5) }
     private var target: (SIMD3<Float>, SIMD3<Float>, SIMD3<Float>)?
     private var easer: Timer?
 
@@ -83,7 +86,7 @@ final class ChassisEnv: ObservableObject {
         // empty one) is taken only if it lasts six samples
         func lum(_ c: SIMD3<Float>) -> Float { 0.2126 * c.x + 0.7152 * c.y + 0.0722 * c.z }
         let now = (lum(s0) + lum(m0) + lum(g0)) / 3, was = (lum(sky) + lum(horizon) + lum(ground)) / 3
-        if now < 0.04 || now < 0.4 * was { darkRun += 1; if darkRun < 6 { return } } else { darkRun = 0 }
+        if now < 0.04 || now < 0.4 * was { darkRun += 1; if Date() < blindUntil || darkRun < 6 { return } } else { darkRun = 0; blindUntil = .distantPast }
         // the sampled tones are a target the shown ones ease toward (Android 0.1.18: no stepping)
         target = (s0, m0, g0)
         if easer == nil {
