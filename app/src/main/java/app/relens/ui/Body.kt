@@ -674,7 +674,7 @@ class Body(app: Application) : AndroidViewModel(app) {
     private fun clearNegative(name: String) {
         val dir = getApplication<Application>().getExternalFilesDir("negatives") ?: return
         var freed = 0L
-        for (ext in listOf("jpg", "dng", "raw16", "rawmeta.json", "uw.jpg", "uw.json", "par")) {
+        for (ext in listOf("jpg", "dng", "raw16", "rawmeta.json", "uw.jpg", "uw.json", "par", "burst.json") + (0..8).map { "f$it.raw16" }) {
             val f = File(dir, "$name.$ext")
             if (!f.exists()) continue
             freed += if (f.isDirectory) f.walkBottomUp().sumOf { it.length() } else f.length()

@@ -1,0 +1,84 @@
+// Super-resolution from a handheld RAW burst (after Wronski et al., "Handheld Multi-Frame
+// Super-Resolution"): instead of demosaicing one frame, every photosite of every frame is
+// dropped where it lands on the print's finer grid (each frame shifted by a fraction of a
+// photosite by the hand's tremor), each colour gathered with a small Gaussian. The shifts fill
+// in what one Bayer frame never saw. A frame's tile weight leaves it out where something moved.
+// Then as rawdev: white balance, the clip, camera -> XYZ (D50) -> linear sRGB. Upright output.
+precision highp usampler2DArray;
+precision highp sampler2DArray;
+uniform usampler2DArray uFrames;  // R16UI, one layer a frame, the sensor's orientation
+uniform sampler2DArray uWeights;  // per frame, its tile weights (bilinear), on the first frame's grid
+uniform int uN;
+uniform vec2 uOff[8];             // frame k: the first frame's photosite s is frame k's s + uOff[k]
+uniform vec2 uTileUv;             // sensor px -> weight uv
+layout(rgba16f, binding = 0) writeonly uniform image2D uOut;
+uniform ivec2 uOrigin;            // this strip's first output pixel
+uniform vec4 uRect;               // what the output covers, upright uv (origin, size)
+uniform vec4 uBlack;
+uniform float uWhite;
+uniform int uCfa;
+uniform vec3 uNeutral;
+uniform mat3 uCamToXyz;
+uniform int uRotate;
+uniform sampler2D uShading;
+uniform float uHasShading;
+uniform vec2 uSigma;              // the gather's radius, photosites: green, red / blue
+
+int colourAt(ivec2 s) {
+    int i = (s.x & 1) + 2 * (s.y & 1);
+    if (uCfa == 0) return i == 0 ? 0 : (i == 3 ? 3 : (i == 1 ? 1 : 2));
+    if (uCfa == 1) return i == 1 ? 0 : (i == 2 ? 3 : (i == 0 ? 1 : 2));
+    if (uCfa == 2) return i == 2 ? 0 : (i == 1 ? 3 : (i == 3 ? 1 : 2));
+    return i == 3 ? 0 : (i == 0 ? 3 : (i == 2 ? 1 : 2));
+}
+
+void main() {
+    ivec2 o = ivec2(gl_GlobalInvocationID.xy) + uOrigin;
+    ivec2 osz = imageSize(uOut);
+    if (o.x >= osz.x || o.y >= osz.y) return;
+    ivec2 sz = textureSize(uFrames, 0).xy;
+    bool turned = uRotate == 90 || uRotate == 270;
+    vec2 usz = turned ? vec2(sz.y, sz.x) : vec2(sz);
+    // where this print pixel is, upright, then on the sensor (photosite centres at whole numbers)
+    vec2 u = (uRect.xy + (vec2(o) + 0.5) / vec2(osz) * uRect.zw) * usz - 0.5;
+    vec2 q;
+    if (uRotate == 90) q = vec2(u.y, float(sz.y) - 1.0 - u.x);
+    else if (uRotate == 180) q = vec2(float(sz.x) - 1.0 - u.x, float(sz.y) - 1.0 - u.y);
+    else if (uRotate == 270) q = vec2(float(sz.x) - 1.0 - u.y, u.x);
+    else q = u;
+    vec3 acc = vec3(0.0); vec3 wsum = vec3(0.0);
+    vec2 inv2s2 = 1.0 / (2.0 * uSigma * uSigma);
+    for (int k = 0; k < uN; k++) {
+        float tw = k == 0 ? 1.0 : texture(uWeights, vec3((q + 0.5) * uTileUv, float(k))).r;
+        if (tw < 0.02) continue;
+        vec2 p = q + uOff[k];
+        ivec2 b = ivec2(floor(p));
+        for (int dy = -1; dy <= 2; dy++) for (int dx = -1; dx <= 2; dx++) {
+            ivec2 s = b + ivec2(dx, dy);
+            if (s.x < 0 || s.y < 0 || s.x >= sz.x || s.y >= sz.y) continue;
+            int c = colourAt(s);
+            int ch = c == 0 ? 0 : (c == 3 ? 2 : 1);
+            vec2 d = vec2(s) - p;
+            float w = exp(-dot(d, d) * (ch == 1 ? inv2s2.x : inv2s2.y)) * tw;
+            int i = (s.x & 1) + 2 * (s.y & 1);
+            float bl = uBlack[i];
+            float v = (float(texelFetch(uFrames, ivec3(s, k), 0).r) - bl) / max(uWhite - bl, 1.0);
+            if (uHasShading > 0.5) v *= texture(uShading, (vec2(s) + 0.5) / vec2(sz))[c];
+            if (ch == 0) { acc.r += w * v; wsum.r += w; }
+            else if (ch == 1) { acc.g += w * v; wsum.g += w; }
+            else { acc.b += w * v; wsum.b += w; }
+        }
+    }
+    vec3 rgb = acc / max(wsum, vec3(1e-6));
+    float rawMax = max(rgb.r, max(rgb.g, rgb.b));
+    vec3 nb = max(uNeutral, vec3(1e-4));
+    rgb = max(rgb, 0.0) / nb;
+    float clipAt = 1.0 / max(nb.r, max(nb.g, nb.b));
+    rgb = mix(rgb, min(rgb, vec3(clipAt)), smoothstep(0.88, 0.99, rawMax));
+    vec3 xyz = uCamToXyz * rgb;
+    const mat3 XYZ_TO_SRGB_D50 = mat3(
+        3.1338561, -0.9787684, 0.0719453,
+        -1.6168667, 1.9161415, -0.2289914,
+        -0.4906146, 0.0334540, 1.4052427);
+    imageStore(uOut, o, vec4(max(XYZ_TO_SRGB_D50 * xyz, 0.0), 1.0));
+}

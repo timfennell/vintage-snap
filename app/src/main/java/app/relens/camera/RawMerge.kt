@@ -40,7 +40,7 @@ object RawMerge {
     }
 
     /** Merges [extras] into the negative at [bin] / [json]; returns how many frames went in. */
-    fun merge(bin: File, json: File, extras: List<ShortArray>, w: Int, h: Int): Int {
+    fun merge(bin: File, json: File, extras: List<ShortArray>, w: Int, h: Int, burst: File? = null): Int {
         if (extras.isEmpty()) return 1
         val t0 = System.currentTimeMillis()
         val meta = JSONObject(json.readText())
@@ -86,6 +86,23 @@ object RawMerge {
             }
             return s / maxOf(n, 1)
         }
+        fun ssd(a: FloatArray, b: FloatArray, aw: Int, ah: Int, sx: Int, sy: Int, step: Int, margin: Int): Float {
+            var s = 0f; var n = 0
+            var y = margin
+            while (y < ah - margin) {
+                var x = margin
+                while (x < aw - margin) { val d = a[y * aw + x] - b[(y + sy) * aw + (x + sx)]; s += d * d; n++; x += step }
+                y += step
+            }
+            return s / maxOf(n, 1)
+        }
+        // For the super-resolution merge (RawSuperRes): each kept frame saved beside the negative
+        // with where it sits to a fraction of a photosite, and its tile weights.
+        val burstFrames = JSONArray()
+        if (burst != null) {
+            File(burst.path + ".f0.raw16").writeBytes(ByteBuffer.allocate(w * h * 2).order(ByteOrder.LITTLE_ENDIAN).also { b -> for (v in ref) b.putShort(v) }.array())
+            burstFrames.put(JSONObject().put("file", burst.name + ".f0.raw16").put("dx", 0.0).put("dy", 0.0))
+        }
         val refB = binned(ref); val refC = coarse(refB)
         val sum = IntArray(w * h) { ref[it].toInt() and 0xFFFF }
         var used = 1
@@ -103,6 +120,11 @@ object RawMerge {
                 val v = sad(refB, exB, bw, bh, sx, sy, 6, 60); if (v < best) { best = v; fx = sx; fy = sy }
             }
             val ox = 2 * fx; val oy = 2 * fy                       // even: the colour pattern stays in register
+            // the shift to a fraction: a parabola through the match's error either side, each way
+            fun para(m: Float, z: Float, p: Float): Float { val d = m - 2 * z + p; return if (d > 1e-6f) ((m - p) / (2 * d)).coerceIn(-0.5f, 0.5f) else 0f }
+            val s0 = ssd(refB, exB, bw, bh, fx, fy, 3, 60)
+            val subX = para(ssd(refB, exB, bw, bh, fx - 1, fy, 3, 60), s0, ssd(refB, exB, bw, bh, fx + 1, fy, 3, 60))
+            val subY = para(ssd(refB, exB, bw, bh, fx, fy - 1, 3, 60), s0, ssd(refB, exB, bw, bh, fx, fy + 1, 3, 60))
             // tile by tile: how well it agrees with the first frame (1 agrees .. 0 moved there)
             val tx = (w + tile - 1) / tile; val ty = (h + tile - 1) / tile
             val wt = FloatArray(tx * ty)
@@ -157,7 +179,13 @@ object RawMerge {
                     sum[row + x] += (r + (e - r) * wgt + 0.5f).toInt()
                 }
             }
-            Trace.i("raw merge: frame ${k + 2} shifted %d,%d photosites, %d of %d tiles agree".format(ox, oy, kept, tiles))
+            Trace.i("raw merge: frame ${k + 2} shifted %.2f,%.2f photosites, %d of %d tiles agree".format(2 * (fx + subX), 2 * (fy + subY), kept, tiles))
+            if (burst != null) {
+                val f = burst.name + ".f${burstFrames.length()}.raw16"
+                File(burst.parentFile, f).writeBytes(ByteBuffer.allocate(w * h * 2).order(ByteOrder.LITTLE_ENDIAN).also { b -> for (v in ex) b.putShort(v) }.array())
+                burstFrames.put(JSONObject().put("file", f).put("dx", 2.0 * (fx + subX)).put("dy", 2.0 * (fy + subY))
+                    .put("weights", JSONArray(wm.map { (it * 1000).toInt() / 1000.0 })))
+            }
             used++
         }
         // Back to 16 bits: the sum as it is when it fits (levels scaled), else the mean.
@@ -170,6 +198,11 @@ object RawMerge {
             meta.put("white", white.toDouble() * used)
         }
         meta.put("mergedFrames", used)
+        if (burst != null && burstFrames.length() > 1) {
+            val tx = (w + tile - 1) / tile; val ty = (h + tile - 1) / tile
+            File(burst.path + ".burst.json").writeText(JSONObject().put("width", w).put("height", h).put("tile", tile)
+                .put("tx", tx).put("ty", ty).put("frames", burstFrames).toString())
+        }
         json.writeText(meta.toString())
         Trace.i("raw merge: $used frames in ${System.currentTimeMillis() - t0} ms (${if (keepSum) "sum kept" else "mean"})")
         return used

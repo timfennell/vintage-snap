@@ -817,7 +817,9 @@ class Rig(private val context: Context) {
         var jpegImage: Image? = null; var rawImage: Image? = null; var result: CaptureResult? = null
         var rawGiveUp = false
         // the burst's extra RAW frames, copied as they come (merged into the negative: RawMerge)
-        val extraN = if (rr != null && burstMerge) BURST_EXTRA else 0
+        // a lens cropping the camera a lot: a longer burst, kept for the super-resolution merge
+        val superRes = rr != null && burstMerge && fr.crop >= SR_CROP
+        val extraN = if (rr != null && burstMerge) (if (superRes) BURST_SR_EXTRA else BURST_EXTRA) else 0
         val extras = java.util.Collections.synchronizedList(ArrayList<ShortArray>())
         var extrasGiveUp = false; var extrasWaiting = false
         fun finish() {
@@ -852,7 +854,8 @@ class Rig(private val context: Context) {
                             File(dir, "$name.raw16").copyTo(File(dir, "$name.single.raw16"), overwrite = true)
                             File(dir, "$name.rawmeta.json").copyTo(File(dir, "$name.single.rawmeta.json"), overwrite = true)
                         }
-                        if (ex.isNotEmpty()) RawMerge.merge(File(dir, "$name.raw16"), File(dir, "$name.rawmeta.json"), ex, ri.width, ri.height)
+                        if (ex.isNotEmpty()) RawMerge.merge(File(dir, "$name.raw16"), File(dir, "$name.rawmeta.json"), ex, ri.width, ri.height,
+                            burst = if (superRes) File(dir, name) else null)
                     }.onFailure { app.relens.Trace.w("raw negative not written", it) }
                     DngCreator(characteristics!!, result!!).use { dc ->
                         dc.setOrientation(exifOrientation(fr.camera.sensorOrientation))
@@ -950,6 +953,9 @@ class Rig(private val context: Context) {
 
     companion object {
         const val BURST_EXTRA = 3
+        /** From this crop of the camera (about a 50 mm on the main camera) the print is merged at super-resolution. */
+        const val SR_CROP = 1.4f
+        const val BURST_SR_EXTRA = 5
 
         /** A point of the upright 3:2 crop to the upright 4:3 full frame (fractions), portrait or landscape. */
         fun cropToFull(fx: Float, fy: Float, fr: Framing, portrait: Boolean = true): Pair<Float, Float> {

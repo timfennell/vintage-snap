@@ -30,6 +30,32 @@ object RawDeveloper {
         else -> floatArrayOf(0.9642f, 1f, 0.8251f)
     }
 
+    /** The lens shading map as a small RGBA16F texture (1 x 1 white when there is none), and whether there is one. */
+    internal fun shading(gl: Gl, m: JSONObject): Pair<Int, Boolean> {
+        val sw = m.optInt("shadingW", 0); val sh = m.optInt("shadingH", 0)
+        return if (sw > 0 && sh > 0) {
+            val a = m.getJSONArray("shading")
+            val f = FloatArray(sw * sh * 4) { a.getDouble(it).toFloat() }
+            Pair(gl.texture(sw, sh, GLES30.GL_RGBA16F).also { gl.upload(it, sw, sh, GLES30.GL_RGBA, GLES30.GL_FLOAT, floatBuffer(f)) }, true)
+        } else Pair(gl.texture(1, 1, GLES30.GL_RGBA16F).also { gl.upload(it, 1, 1, GLES30.GL_RGBA, GLES30.GL_FLOAT, floatBuffer(floatArrayOf(1f, 1f, 1f, 1f))) }, false)
+    }
+
+    /** The as-shot neutral and the forward matrix for this light (between the two calibrations). */
+    internal fun colour(m: JSONObject): Pair<FloatArray, FloatArray> {
+        val neutral = m.optJSONArray("neutral")?.let { a -> FloatArray(3) { a.getDouble(it).toFloat() } } ?: floatArrayOf(0.5f, 1f, 0.6f)
+        val fm1 = mat(m.optJSONArray("fm1")); val fm2 = mat(m.optJSONArray("fm2")) ?: fm1
+        val cm1 = mat(m.optJSONArray("cm1")); val cm2 = mat(m.optJSONArray("cm2")) ?: cm1
+        var t = 1f
+        if (cm1 != null && cm2 != null) {
+            fun br(v: FloatArray) = v[2] / maxOf(v[0], 1e-4f)
+            val n1 = br(mul(cm1, white(m.optInt("illum1", 17)))); val n2 = br(mul(cm2, white(m.optInt("illum2", 21))))
+            t = if (abs(n2 - n1) > 1e-4f) ((br(neutral) - n1) / (n2 - n1)).coerceIn(0f, 1f) else 1f
+        }
+        val fm = if (fm1 != null && fm2 != null) FloatArray(9) { fm1[it] + (fm2[it] - fm1[it]) * t }
+            else floatArrayOf(0.4361f, 0.3851f, 0.1431f, 0.2225f, 0.7169f, 0.0606f, 0.0139f, 0.0971f, 0.7141f)
+        return Pair(neutral, fm)
+    }
+
     fun develop(gl: Gl, raw16: File, meta: File): RawPicture {
         val m = JSONObject(meta.readText())
         val w = m.getInt("width"); val h = m.getInt("height")

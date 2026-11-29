@@ -255,7 +255,7 @@ class Developer(private val context: Context) {
         var rawPic: RawPicture? = null
         var exposure = 1f
         var srcRect = floatArrayOf(0f, 0f, 1f, 1f)
-        val src: Int
+        var src: Int
         if (raw16 != null && rawMeta != null) {
             val rp = runCatching { RawDeveloper.develop(g, raw16, rawMeta) }.onFailure { app.relens.Trace.w("raw develop failed", it) }.getOrNull()
             rawPic = rp
@@ -269,6 +269,25 @@ class Developer(private val context: Context) {
             // what the photographer saw, with the highlights the JPEG clipped still there.
             exposure = matchExposure(g, rp, photo.bmp, srcRect)
             lap("raw")
+            // A lens cropping the camera a lot: the print merged at super-resolution from the burst
+            // (true detail from the hand's tremor between frames, not an enlargement), over the crop
+            // and a margin round it (the lens's warp reaches a little outside).
+            val burstJson = File(raw16!!.parentFile, raw16.name.removeSuffix(".raw16") + ".burst.json")
+            if (job.crop > 0f && burstJson.exists()) {
+                val c = srcRect
+                val mx = c[2] * 0.04f; val my = c[3] * 0.04f
+                val ex0 = maxOf(0f, c[0] - mx); val ey0 = maxOf(0f, c[1] - my)
+                val ex1 = minOf(1f, c[0] + c[2] + mx); val ey1 = minOf(1f, c[1] + c[3] + my)
+                val rect = floatArrayOf(ex0, ey0, ex1 - ex0, ey1 - ey0)
+                val sw = (w * rect[2] / c[2]).toInt(); val sh = (h * rect[3] / c[3]).toInt()
+                val sr = runCatching { RawSuperRes.develop(g, burstJson, rawMeta!!, rect, sw, sh) }
+                    .onFailure { Trace.w("super-res failed: the single merged frame instead", it) }.getOrNull()
+                if (sr != null) {
+                    src = sr.tex
+                    srcRect = floatArrayOf((c[0] - ex0) / rect[2], (c[1] - ey0) / rect[3], c[2] / rect[2], c[3] / rect[3])
+                    lap("super-res")
+                }
+            }
         } else {
             src = g.texture(w, h, GLES30.GL_RGBA8)
             upload(g, src, photo.bmp)
@@ -501,6 +520,7 @@ class Developer(private val context: Context) {
         g.readRgba8(out, w, h, buf); buf.position(0)
         if (eng.plateTex != 0) { g.deleteTextures(eng.plateTex); eng.plateTex = 0 }
         g.deleteTextures(src, dispLo, guideLo, out)
+        if (rp != null && rp.tex != src) g.deleteTextures(rp.tex)
         val print = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { it.copyPixelsFromBuffer(buf) }
         lap("readback")
         if (job.rollEnd != app.relens.film.RollEnds.Kind.None) { app.relens.film.RollEnds.apply(print, job.rollEnd, job.rollSeed, job.stock.blackAndWhite, job.rollEndAmount); lap("roll end") }
