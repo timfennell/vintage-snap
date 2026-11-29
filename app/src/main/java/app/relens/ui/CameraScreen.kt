@@ -12,6 +12,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
 
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.zIndex
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -163,7 +164,8 @@ fun CameraScreen(body: Body, haptics: Haptics, openBag: () -> Unit, openFilm: ()
     // the finder's glow reaches up behind the status bar (edge to edge, as the light table's glass does)
     Column(Modifier.portraitBody().fillMaxSize().background(Palette.leather)
         .navigationBarsPadding()) {
-      Box(Modifier.weight(1f).onGloballyPositioned { eyeTop = it.boundsInRoot().topLeft }) {
+      // drawn above the rings, so the finder's bloom (added light) falls on onto the focus ring's upper edge
+      Box(Modifier.weight(1f).zIndex(1f).onGloballyPositioned { eyeTop = it.boundsInRoot().topLeft }) {
       Column(Modifier.fillMaxSize().eyepiece(glass?.translate(-eyeTop), wall = 12.dp).statusBarsPadding()) {
         // ---- top plate: what's mounted and loaded, the frame counter ----
         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -317,7 +319,11 @@ fun CameraScreen(body: Body, haptics: Haptics, openBag: () -> Unit, openFilm: ()
         }
 
       }
-      FinderGlowLayer(glass?.translate(-eyeTop), Modifier.matchParentSize(), light = 1f - mirror.value, shakeY = shake.value * androidx.compose.ui.platform.LocalDensity.current.density)
+      // the glow runs on down past the readouts, under the rings' caption (nothing clips it there)
+      FinderGlowLayer(glass?.translate(-eyeTop), Modifier.matchParentSize().layout { m, c ->
+          val extra = 56.dp.roundToPx()
+          val p = m.measure(androidx.compose.ui.unit.Constraints.fixed(c.maxWidth, c.maxHeight + extra))
+          layout(c.maxWidth, c.maxHeight) { p.place(0, 0) } }, light = 1f - mirror.value, shakeY = shake.value * androidx.compose.ui.platform.LocalDensity.current.density)
       }
         body.calib?.let { cal -> CalibrationBanner(body, cal, haptics) }
         if (body.collimating || body.collimationNote.isNotEmpty() && body.collimation.isNotEmpty()) Row(
