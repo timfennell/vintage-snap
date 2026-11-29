@@ -27,7 +27,9 @@ struct BodyView: View {
         let lens = b.lens
         VStack(spacing: 0) {
             topPlate(b, lens)
-            finder(b, lens).padding(.horizontal, 6)
+            // drawn above the rings and the readouts below it (Android 96d6f7e): its glow is added
+            // light, so it runs on over the focus ring's upper edge instead of stopping at it
+            finder(b, lens).padding(.horizontal, 6).zIndex(1)
             leds(b, lens).padding(.vertical, 6)
             #if !targetEnvironment(macCatalyst)
             if b.calibration != nil { CalibrationBanner(model: b).padding(.horizontal, 10).padding(.bottom, 6) }
