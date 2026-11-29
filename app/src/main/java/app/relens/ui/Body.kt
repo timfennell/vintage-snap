@@ -482,6 +482,13 @@ class Body(app: Application) : AndroidViewModel(app) {
 
     /** How long a development takes lately (s): what the darkroom timer is wound to. */
     private var devEstimate = prefs.getFloat("devS", 40f)
+    /**
+     * The darkroom timer's setting by kind of development, each learnt from its own frames:
+     * plain, super-resolution (a long lens's burst), and either with ML upres at 2x or 4x.
+     */
+    private fun devKey(superRes: Boolean, upres: Int) = "devS_${if (superRes) "sr" else "plain"}_$upres"
+    private fun devEstimateFor(key: String) = prefs.getFloat(key, when {
+        key.endsWith("_4") -> 120f; key.endsWith("_2") -> 75f; key.contains("_sr_") -> 35f; else -> devEstimate })
 
     fun startCalibration(c: CalibCamera) {
         val id = c.camera.id
@@ -939,7 +946,8 @@ class Body(app: Application) : AndroidViewModel(app) {
                 onShot()
                 Chassis.holdThroughCapture()        // ...and while the camera re-opens
                 busy = false
-                entry.devStart = System.currentTimeMillis(); entry.devSet = devEstimate; entry.push = push
+                val dk = devKey(framing.superRes, if (models.upresReady()) mlUpres else 0)
+                entry.devStart = System.currentTimeMillis(); entry.devSet = devEstimateFor(dk); entry.push = push
                 darkroom.add(0, entry)
                 if (!developer.modelFile.exists()) {
                     entry.status = "no depth models yet: download them from the camera screen"; return@launch
@@ -965,8 +973,9 @@ class Body(app: Application) : AndroidViewModel(app) {
                 }
                 entry.preview = p.preview
                 // the darkroom timer is wound to what developments have been taking lately
-                devEstimate = (0.6f * devEstimate + 0.4f * (System.currentTimeMillis() - entry.devStart) / 1000f).coerceIn(5f, 300f)
-                prefs.edit().putFloat("devS", devEstimate).apply()
+                val took = (System.currentTimeMillis() - entry.devStart) / 1000f
+                val est = (0.6f * devEstimateFor(dk) + 0.4f * took).coerceIn(5f, 400f)
+                prefs.edit().putFloat(dk, est).apply()
                 if (p.uri != null) {
                     entry.uri = p.uri; entry.dngUri = p.dngUri
                     // the camera's own RAW too, if asked for; then the app keeps nothing of this frame
