@@ -55,7 +55,10 @@ object Chassis {
         // (a black frame from the preview isn't the scene: skip it unless the dark lasts)
         var sum = 0L; for (c in glowPx) sum += ((c shr 16) and 0xFF) + ((c shr 8) and 0xFF) + (c and 0xFF)
         val blind = System.currentTimeMillis() < blindUntil
-        if (sum / (glowPx.size * 3) < 6 && glowPrimed) { if (blind || ++glowDark < 8) return } else { glowDark = 0; blindUntil = 0L }
+        val mean = sum.toFloat() / (glowPx.size * 3)
+        // after a capture the camera comes back dim while its exposure settles: hold until it's back near what it was
+        if (blind && glowPrimed && mean < glowLevel * 0.75f) return
+        if (mean < 6 && glowPrimed) { if (++glowDark < 8) return } else glowDark = 0
         val k = if (glowPrimed) 0.40f else 1f
         for (i in glowPx.indices) {
             val c = glowPx[i]
@@ -65,6 +68,7 @@ object Chassis {
             glowPx[i] = (0xFF shl 24) or (glowAcc[i * 3].toInt() shl 16) or (glowAcc[i * 3 + 1].toInt() shl 8) or glowAcc[i * 3 + 2].toInt()
         }
         glowPrimed = true
+        glowLevel = glowAcc.average().toFloat()
         val b = glowBmp ?: android.graphics.Bitmap.createBitmap(24, 36, android.graphics.Bitmap.Config.ARGB_8888).also { glowBmp = it; glowImage = it.asImageBitmap() }
         b.setPixels(glowPx, 0, 24, 0, 0, 24, 36)
         glowTick++
@@ -77,6 +81,7 @@ object Chassis {
      * a few seconds have passed (a scene that really is dark).
      */
     @Volatile private var blindUntil = 0L
+    private var glowLevel = 0f
     fun holdThroughCapture() { blindUntil = System.currentTimeMillis() + 5000 }
     private var tSky = floatArrayOf(0.62f, 0.66f, 0.72f); private var tHorizon = floatArrayOf(0.40f, 0.38f, 0.34f); private var tGround = floatArrayOf(0.30f, 0.25f, 0.20f)
 
@@ -109,7 +114,9 @@ object Chassis {
         // scene: ignore a sudden collapse unless it lasts (a real dark scene persists)
         val lum = (s.sum() + m.sum() + gr.sum()) / 9f
         val was = (sky.sum() + horizon.sum() + ground.sum()) / 9f
-        if (lum < 0.04f || lum < was * 0.4f) { if (System.currentTimeMillis() < blindUntil || ++darkRun < 6) return } else { darkRun = 0; blindUntil = 0L }
+        // after a capture: the scene's tones wait until the picture is back near its old brightness
+        if (System.currentTimeMillis() < blindUntil) { if (lum < was * 0.75f) return; blindUntil = 0L }
+        if (lum < 0.04f || lum < was * 0.4f) { if (++darkRun < 6) return } else darkRun = 0
         // the new scene becomes the target; [tick] dissolves the shown tones toward it
         tSky = s; tHorizon = m; tGround = gr
     }
