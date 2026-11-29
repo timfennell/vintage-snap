@@ -71,7 +71,8 @@ object RollEnds {
             val along = if (fromStart) a0 else 1f - a0
             val inside = reach + edge[i] + slant * (i / n.toFloat() - 0.5f) - along
             val t = smooth(-soft, soft, inside)
-            val spill = if (kind == Kind.FirstFrame && inside < 0f) haze * exp(inside / (soft + 0.05f)) else 0f
+            // the spill runs on under the fog too (cut off at the line, it left a step there)
+            val spill = if (kind == Kind.FirstFrame) haze * exp(min(inside, 0f) / (soft + 0.05f)) else 0f
             out[0] = min(1f, t + spill); out[1] = t
         }
         /** The fog's colour at line-strength [t]: a creamy white core, its fringe through yellow and orange to red. */
