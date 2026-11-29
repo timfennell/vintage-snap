@@ -67,12 +67,16 @@ data class DevelopJob(
     /** The roll's first frame (fogged at loading) or its tail (cut short where the film ran out). */
     val rollEnd: app.relens.film.RollEnds.Kind = app.relens.film.RollEnds.Kind.None,
     val rollSeed: Long = 0L,
+    /** ML upres after stacking (UpresML): 0 off, 2 or 4 times the camera's crop; and its model. */
+    val upres: Int = 0,
+    val upresModel: File? = null,
     /** First frame: how much of the loading was still to go when it was shot (1 = at once): the fog's reach. */
     val rollEndAmount: Float = 1f,
 )
 
 /** The smallest long side a cropped print is developed at (it's enlarged up to 2x to get there). */
 private const val PRINT_LONG_MIN = 3456f
+private const val UPRES_PRINT_MAX = 6144f
 
 class Print(
     val uri: Uri?,
@@ -238,7 +242,13 @@ class Developer(private val context: Context) {
         // A long lens on a shorter camera (a 50-70 mm on the main camera) leaves a small crop: the
         // print is developed larger (up to twice), so the blur, grain and flare are drawn at print
         // size rather than enlarged after. No detail is invented: the camera's is resampled.
-        val up = if (job.crop > 0f) (PRINT_LONG_MIN / maxOf(cropped.width, cropped.height).toFloat()).coerceIn(1f, 2f) else 1f
+        // With ML upres the print is that many times the crop (to a 6144 px long side, so the lens
+        // and film passes still fit the GPU): the source enlarged by the model, then developed.
+        val nativeW = cropped.width; val nativeH = cropped.height
+        val nativeLong = maxOf(nativeW, nativeH).toFloat()
+        val upresOn = job.upres > 0 && job.upresModel?.exists() == true
+        val up = if (upresOn) (minOf(UPRES_PRINT_MAX, nativeLong * job.upres) / nativeLong).coerceAtLeast(1f)
+            else if (job.crop > 0f) (PRINT_LONG_MIN / nativeLong).coerceIn(1f, 2f) else 1f
         val photo = Upright(if (up > 1.01f) Bitmap.createScaledBitmap(cropped, (cropped.width * up).toInt(), (cropped.height * up).toInt(), true)
             .also { if (cropped !== full.bmp) cropped.recycle() } else cropped)
         if (up > 1.01f) Trace.i("print developed at x%.2f the crop: %dx%d".format(up, photo.bmp.width, photo.bmp.height))
@@ -261,8 +271,9 @@ class Developer(private val context: Context) {
             rawPic = rp
         }
         val rp = rawPic
+        var srcW = 0; var srcH = 0
         if (rp != null) {
-            src = rp.tex
+            src = rp.tex; srcW = rp.width; srcH = rp.height
             srcRect = floatArrayOf(crop.left / full.bmp.width.toFloat(), crop.top / full.bmp.height.toFloat(),
                 crop.width() / full.bmp.width.toFloat(), crop.height() / full.bmp.height.toFloat())
             // Exposure: the RAW's mean brightness over the crop matched to the JPEG's (linearised):
@@ -290,7 +301,7 @@ class Developer(private val context: Context) {
                         writeHalf(g, rp.tex, rp.width, rp.height, File(td, "src_raw_${rp.width}x${rp.height}.f16"))
                         File(td, "src_rect.txt").writeText(rect.joinToString(" "))
                     }
-                    src = sr.tex
+                    src = sr.tex; srcW = sr.width; srcH = sr.height
                     srcRect = floatArrayOf((c[0] - ex0) / rect[2], (c[1] - ey0) / rect[3], c[2] / rect[2], c[3] / rect[3])
                     lap("super-res")
                 }
@@ -298,6 +309,31 @@ class Developer(private val context: Context) {
         } else {
             src = g.texture(w, h, GLES30.GL_RGBA8)
             upload(g, src, photo.bmp)
+        }
+        // ML upres: the stacked (or super-resolved) source at the camera's own detail, enlarged by
+        // the model to the print's size; highlights the model's 8-bit input clipped come from the RAW.
+        if (upresOn) {
+            val o = runCatching { UpresML.run(g, job.upresModel!!, src, srcRect, rawPic != null, exposure,
+                nativeW.coerceAtLeast(1), nativeH.coerceAtLeast(1), w, h) }
+                .onFailure { Trace.w("ML upres failed: developed without it", it) }.getOrNull()
+            if (o != null) {
+                if (rawPic == null || src != rawPic!!.tex) g.deleteTextures(src)
+                src = o; srcW = w; srcH = h; srcRect = floatArrayOf(0f, 0f, 1f, 1f); lap("ML upres")
+            }
+        }
+        // Capture sharpening before the lens and the film: a RAW source (demosaiced, or merged at
+        // super-resolution) is soft; after ML upres only a touch. The JPEG is sharpened already.
+        if (rawPic != null && srcW > 0) {
+            val amount = if (upresOn && srcW == w) 0.25f else if (rawPic!!.tex != src) 0.9f else 0.7f
+            val sh = g.texture(srcW, srcH, GLES30.GL_RGBA16F, levels = 6)
+            val p = g.use("sharpen")
+            g.sampler(p, "uSrc", 0, src)
+            g.u1f(p, "uAmount", amount); g.u1f(p, "uRadius", 1.0f)
+            g.image(0, sh, GLES30.GL_RGBA16F)
+            g.dispatch(srcW, srcH)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, sh); GLES30.glGenerateMipmap(GLES30.GL_TEXTURE_2D)
+            if (src != rawPic!!.tex) g.deleteTextures(src)
+            src = sh; lap("sharpen")
         }
         val dm = est.depth
         // A parallax capture's own measured depth (ARCore), when there is one: it makes the

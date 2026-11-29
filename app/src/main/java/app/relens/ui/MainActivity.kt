@@ -71,6 +71,7 @@ class MainActivity : ComponentActivity() {
                         val r = runCatching { body.rig.shoot(java.io.File(getExternalFilesDir("tests"), ""), "testshot") }
                         app.relens.Trace.i("test shot: ${r.getOrNull()?.let { "jpeg ${it.jpeg.length()} dng ${it.dng?.length()}" } ?: r.exceptionOrNull()?.message}")
                         val exp = r.getOrNull() ?: return@launch
+                        exp.merging?.await()
                         body.rig.grabLightMap(java.io.File(getExternalFilesDir("tests"), ""), "testshot")
                         val fr = body.rig.framing.value ?: return@launch
                         val dev = runCatching { body.developer.develop(app.relens.engine.DevelopJob(exp.jpeg, exp.dng, body.focusX, body.focusY,
@@ -101,7 +102,8 @@ class MainActivity : ComponentActivity() {
                     val job = app.relens.engine.DevelopJob(java.io.File(dir, "$neg.jpg"), java.io.File(dir, "$neg.dng").takeIf { it.exists() },
                         intent.getFloatExtra("fx", 0.5f), intent.getFloatExtra("fy", 0.5f), null, lens,
                         intent.getFloatExtra("f", lens.maxAperture), fm, stock, intent.getIntExtra("push", 0), 0, publish = false,
-                        crop = intent.getFloatExtra("crop", 0f), focalOverLong = 5.56f / 8.19f, saveDng = intent.getBooleanExtra("dng", false), plate = !intent.getBooleanExtra("noplate", false), reciprocity = intent.getFloatExtra("recip", 0f))
+                        crop = intent.getFloatExtra("crop", 0f), focalOverLong = 5.56f / 8.19f, saveDng = intent.getBooleanExtra("dng", false), plate = !intent.getBooleanExtra("noplate", false), reciprocity = intent.getFloatExtra("recip", 0f),
+                        upres = intent.getIntExtra("upres", 0), upresModel = body.models.upresFile)
                     // --ez dumpgather true: also the picture right after the gather (lens_<neg>.f16), for the iOS port.
                     body.developer.gatherDump = if (intent.getBooleanExtra("dumpgather", false))
                         java.io.File(getExternalFilesDir("tests"), "lens_$neg.f16") else null

@@ -1,5 +1,7 @@
 package app.relens.camera
 
+import kotlinx.coroutines.async
+
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.ImageFormat
@@ -187,6 +189,8 @@ class Rig(private val context: Context) {
     private var preview: Surface? = null
     private var jpegReader: ImageReader? = null
     private var rawReader: ImageReader? = null
+    /** The burst merges, off the camera's thread (one at a time). */
+    private val mergeScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default.limitedParallelism(1) + kotlinx.coroutines.SupervisorJob())
     private var characteristics: CameraCharacteristics? = null
     private var texture: SurfaceTexture? = null
     @Volatile private var lastFocusD: Float? = null
@@ -852,19 +856,26 @@ class Rig(private val context: Context) {
             try {
                 jpeg.outputStream().use { o -> val buf = ji.planes[0].buffer; val a = ByteArray(buf.remaining()); buf.get(a); o.write(a) }
                 ji.close()
+                var merging: kotlinx.coroutines.Deferred<Unit>? = null
                 rawImage?.takeIf { result != null }?.let { ri ->
                     // For the developer: the sensor's values as plain 16-bit, and what it needs to read them.
                     runCatching {
                         RawNegative.write(File(dir, "$name.raw16"), File(dir, "$name.rawmeta.json"), ri, characteristics!!, result!!, (fr.camera.sensorOrientation + deviceRotation) % 360)
-                        // the burst's other frames merged in: less noise, the same picture
+                        // the burst's other frames merged in (less noise, the same picture): in the
+                        // background, so the mirror comes down as soon as the frames are in
                         val ex = synchronized(extras) { extras.toList() }
                         // a test shot keeps its single first frame beside the merge (to compare)
                         if (ex.isNotEmpty() && name == "testshot") {
                             File(dir, "$name.raw16").copyTo(File(dir, "$name.single.raw16"), overwrite = true)
                             File(dir, "$name.rawmeta.json").copyTo(File(dir, "$name.single.rawmeta.json"), overwrite = true)
                         }
-                        if (ex.isNotEmpty()) RawMerge.merge(File(dir, "$name.raw16"), File(dir, "$name.rawmeta.json"), ex, ri.width, ri.height,
-                            burst = if (superRes) File(dir, name) else null, crop = fr.crop)
+                        val rw = ri.width; val rh = ri.height; val crop = fr.crop
+                        if (ex.isNotEmpty()) merging = mergeScope.async {
+                            runCatching { RawMerge.merge(File(dir, "$name.raw16"), File(dir, "$name.rawmeta.json"), ex, rw, rh,
+                                burst = if (superRes) File(dir, name) else null, crop = crop) }
+                                .onFailure { app.relens.Trace.w("raw merge failed: the single frame stands", it) }
+                            Unit
+                        }
                     }.onFailure { app.relens.Trace.w("raw negative not written", it) }
                     DngCreator(characteristics!!, result!!).use { dc ->
                         dc.setOrientation(exifOrientation(fr.camera.sensorOrientation))
@@ -874,7 +885,7 @@ class Rig(private val context: Context) {
                 }
                 lastShotResult = result
                 done.complete(Exposure(jpeg, dng.takeIf { it.exists() && it.length() > 0 }, focusD,
-                    result?.get(CaptureResult.LENS_FOCUS_DISTANCE)))
+                    result?.get(CaptureResult.LENS_FOCUS_DISTANCE), merging))
             } catch (t: Throwable) { done.completeExceptionally(t) }
         }
         uwReader?.setOnImageAvailableListener({ r ->

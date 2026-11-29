@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.runtime.collectAsState
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -291,7 +292,34 @@ fun DarkroomScreen(body: Body, onBack: () -> Unit, openBench: () -> Unit) {
 @Composable
 private fun FocusShelf(body: Body, haptics: Haptics, onBack: () -> Unit) {
     val cams = remember(body.focusLearnTick) { body.calibCameras() }
+    val upState by body.models.upresState.collectAsState()
     LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        item {
+            // ML upres: after the burst is stacked, a neural enlarger (Real-ESRGAN) makes the print
+            // 2x or 4x the camera's crop, before the lens and the film are put on it
+            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).background(Palette.panel).padding(12.dp)) {
+                Text("ML UPRES", color = Palette.cream, fontSize = 13.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
+                Text("After the burst is stacked, a neural enlarger makes the print 2x or 4x the camera's crop (up to 6144 px), before the lens and film go on. Slower to develop.",
+                    color = Palette.dim, fontSize = 11.sp, modifier = Modifier.padding(vertical = 4.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    for ((f, label) in listOf(0 to "OFF", 2 to "2×", 4 to "4×")) {
+                        val on = body.mlUpres == f
+                        Text(label, color = if (on) Palette.leather else Palette.cream, fontSize = 13.sp, fontWeight = FontWeight.Bold,
+                            modifier = Modifier.clip(RoundedCornerShape(4.dp)).background(if (on) Palette.amber else Palette.leather)
+                                .clickable { body.setUpres(f); haptics.click() }.padding(horizontal = 16.dp, vertical = 8.dp))
+                    }
+                    Spacer(Modifier.width(4.dp))
+                    val st = upState
+                    Text(when {
+                        body.mlUpres == 0 -> ""
+                        st is app.relens.engine.Models.State.Downloading -> "fetching the model… %d%%".format((100 * st.done / maxOf(st.total, 1)).toInt())
+                        st is app.relens.engine.Models.State.Failed -> "download failed: tap again"
+                        st is app.relens.engine.Models.State.Ready -> "model ready"
+                        else -> ""
+                    }, color = if (st is app.relens.engine.Models.State.Failed) Palette.led else Palette.amber, fontSize = 11.sp)
+                }
+            }
+        }
         item {
             Text("The phone reports where its lens is focused only roughly. Calibrate each camera once (a tape measure and two things to aim at); redo it if the distance readout ever disagrees with the tape.",
                 color = Palette.dim, fontSize = 12.sp, modifier = Modifier.padding(bottom = 4.dp))

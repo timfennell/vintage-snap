@@ -1,0 +1,31 @@
+// Capture sharpening of the print's source, before the lens and the film: an unsharp mask on
+// brightness alone (no colour fringes), in scene-linear light, held inside each pixel's
+// neighbours' range (no halos round edges) and eased off in flat, noisy areas.
+uniform sampler2D uSrc;
+layout(rgba16f, binding = 0) writeonly uniform image2D uOut;
+uniform float uAmount;
+uniform float uRadius;   // px of the source
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 sz = imageSize(uOut);
+    if (p.x >= sz.x || p.y >= sz.y) return;
+    vec3 c = texelFetch(uSrc, p, 0).rgb;
+    float y0 = luma(c);
+    float sum = 0.0, wsum = 0.0, mn = 1e9, mx = -1e9;
+    for (int dy = -2; dy <= 2; dy++) for (int dx = -2; dx <= 2; dx++) {
+        ivec2 q = clamp(p + ivec2(dx, dy), ivec2(0), sz - 1);
+        float y = luma(texelFetch(uSrc, q, 0).rgb);
+        float w = exp(-float(dx * dx + dy * dy) / (2.0 * uRadius * uRadius));
+        sum += w * y; wsum += w;
+        if (abs(dx) <= 1 && abs(dy) <= 1) { mn = min(mn, y); mx = max(mx, y); }
+    }
+    float blur = sum / wsum;
+    // in a perceptual space, so shadows and highlights are sharpened alike
+    float g0 = sqrt(max(y0, 0.0)), gb = sqrt(max(blur, 0.0));
+    float detail = g0 - gb;
+    float edge = smoothstep(0.004, 0.02, sqrt(max(mx, 0.0)) - sqrt(max(mn, 0.0)));   // flat (noise) areas left alone
+    float gs = g0 + uAmount * edge * detail;
+    float ys = clamp(gs * gs, mn, mx);
+    vec3 o = y0 > 1e-6 ? c * (ys / y0) : c;
+    imageStore(uOut, p, vec4(o, 1.0));
+}

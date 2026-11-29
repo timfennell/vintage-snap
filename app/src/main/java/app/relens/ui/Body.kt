@@ -271,6 +271,12 @@ class Body(app: Application) : AndroidViewModel(app) {
     /** Save a linear DNG of each relensed picture (no film) beside the print. */
     var dngOut by mutableStateOf(prefs.getBoolean("dng", true)); private set
     fun toggleDng() { dngOut = !dngOut; prefs.edit().putBoolean("dng", dngOut).apply() }
+    /** ML upres after stacking: 0 off, 2 or 4 (the print that much larger than the camera's crop). */
+    var mlUpres by mutableIntStateOf(prefs.getInt("mlUpres", 0)); private set
+    fun setUpres(f: Int) {
+        mlUpres = f; prefs.edit().putInt("mlUpres", f).apply()
+        if (f > 0 && !models.upresReady()) viewModelScope.launch { models.downloadUpres() }
+    }
     /** Also put the camera's own untouched RAW (its DNG) in the gallery beside the print. */
     var rawOut by mutableStateOf(prefs.getBoolean("rawOut", false)); private set
     fun toggleRaw() { rawOut = !rawOut; prefs.edit().putBoolean("rawOut", rawOut).apply() }
@@ -943,12 +949,14 @@ class Body(app: Application) : AndroidViewModel(app) {
                     rollExtra > 0 && frame == stock.exposures + rollExtra && (rollNumber * 31 + frame) % 5 < 3 -> app.relens.film.RollEnds.Kind.Tail
                     else -> app.relens.film.RollEnds.Kind.None
                 }
+                exp.merging?.await()                 // the burst merge, finished in the background
                 val p = developer.develop(DevelopJob(exp.jpeg, exp.dng, fx, fy, exp.cameraFocusD, lens, n, fm, stock, push, frame, tilt, shift,
                     filter = filter, crop = framing.crop * breathe, focalOverLong = framing.camera.focalMM / framing.camera.sensorLongMM,
                     // the sweep's distances, measured on this very frame
                     afSamples = swept, exposureStops = stops, saveDng = dngOut, reciprocity = recip,
                     note = org.json.JSONObject().put("roll", entry.roll).put("frame", entry.frame).put("stock", entry.stock).put("push", push)
                         .put("bw", entry.bw).put("label", entry.label).toString(),
+                    upres = if (models.upresReady()) mlUpres else 0, upresModel = models.upresFile,
                     rollEnd = endKind, rollSeed = rollNumber * 1_000_003L + frame, rollEndAmount = fogLeft))
                 // every autofocus frame teaches the focus calibration: ARCore's measure fully, Metric3D's a third
                 if (lockRaw != null) when {

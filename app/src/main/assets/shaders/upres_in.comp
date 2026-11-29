@@ -1,0 +1,19 @@
+// ML upres, the model's input: the source's crop at the camera's own detail, as an 8-bit sRGB
+// picture (a RAW source at the print's exposure, so the model sees what the print will).
+uniform sampler2D uSrc;
+layout(rgba8, binding = 0) writeonly uniform image2D uOut;
+uniform vec4 uSrcRect;
+uniform int uLinear;
+uniform float uExposure;
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 sz = imageSize(uOut);
+    if (p.x >= sz.x || p.y >= sz.y) return;
+    vec2 uv = uSrcRect.xy + (vec2(p) + 0.5) / vec2(sz) * uSrcRect.zw;
+    // the source may hold more pixels than this (super-resolution): read at the matching mip
+    vec2 tsz = vec2(textureSize(uSrc, 0)) * uSrcRect.zw;
+    float lod = max(0.0, log2(max(tsz.x / float(sz.x), tsz.y / float(sz.y))));
+    vec3 c = textureLod(uSrc, uv, lod).rgb;
+    if (uLinear == 1) c = to_srgb(c * uExposure);
+    imageStore(uOut, p, vec4(clamp(c, 0.0, 1.0), 1.0));
+}

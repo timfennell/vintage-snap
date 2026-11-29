@@ -1,0 +1,22 @@
+// ML upres, back: the model's 4x picture fitted to the print's size, in the source's encoding.
+// For a RAW source: back to scene-linear, and where the model's 8-bit input clipped (lamps,
+// sky, speculars), the RAW's own values, so the print keeps its highlights.
+uniform sampler2D uMl;           // RGBA8 sRGB, the model's output (mips)
+uniform sampler2D uSrc;          // the source it was made from
+layout(rgba16f, binding = 0) writeonly uniform image2D uOut;
+uniform vec4 uSrcRect;
+uniform int uLinear;
+uniform float uExposure;
+uniform float uLod;
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 sz = imageSize(uOut);
+    if (p.x >= sz.x || p.y >= sz.y) return;
+    vec2 uv = (vec2(p) + 0.5) / vec2(sz);
+    vec3 m = textureLod(uMl, uv, uLod).rgb;
+    if (uLinear == 0) { imageStore(uOut, p, vec4(m, 1.0)); return; }
+    vec3 lin = to_lin(m) / max(uExposure, 1e-6);
+    vec3 orig = textureLod(uSrc, uSrcRect.xy + uv * uSrcRect.zw, 0.0).rgb;
+    float clip = smoothstep(0.86, 0.98, max(m.r, max(m.g, m.b)));
+    imageStore(uOut, p, vec4(mix(lin, max(orig, lin), clip), 1.0));
+}
