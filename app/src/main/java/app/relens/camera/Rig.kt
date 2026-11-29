@@ -855,7 +855,7 @@ class Rig(private val context: Context) {
                             File(dir, "$name.rawmeta.json").copyTo(File(dir, "$name.single.rawmeta.json"), overwrite = true)
                         }
                         if (ex.isNotEmpty()) RawMerge.merge(File(dir, "$name.raw16"), File(dir, "$name.rawmeta.json"), ex, ri.width, ri.height,
-                            burst = if (superRes) File(dir, name) else null)
+                            burst = if (superRes) File(dir, name) else null, crop = fr.crop)
                     }.onFailure { app.relens.Trace.w("raw negative not written", it) }
                     DngCreator(characteristics!!, result!!).use { dc ->
                         dc.setOrientation(exifOrientation(fr.camera.sensorOrientation))

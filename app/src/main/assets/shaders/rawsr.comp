@@ -11,6 +11,8 @@ uniform sampler2DArray uWeights;  // per frame, its tile weights (bilinear), on 
 uniform int uN;
 uniform vec2 uOff[8];             // frame k: the first frame's photosite s is frame k's s + uOff[k]
 uniform vec2 uTileUv;             // sensor px -> weight uv
+uniform mat2 uAffL[8];            // frame k's photosite for the first frame's q: uAffL[k] q + uAffT[k]
+uniform vec2 uAffT[8];
 layout(rgba16f, binding = 0) writeonly uniform image2D uOut;
 uniform ivec2 uOrigin;            // this strip's first output pixel
 uniform vec4 uRect;               // what the output covers, upright uv (origin, size)
@@ -51,7 +53,7 @@ void main() {
     for (int k = 0; k < uN; k++) {
         float tw = k == 0 ? 1.0 : texture(uWeights, vec3((q + 0.5) * uTileUv, float(k))).r;
         if (tw < 0.02) continue;
-        vec2 p = q + uOff[k];
+        vec2 p = k == 0 ? q : uAffL[k] * q + uAffT[k];
         ivec2 b = ivec2(floor(p));
         for (int dy = -1; dy <= 2; dy++) for (int dx = -1; dx <= 2; dx++) {
             ivec2 s = b + ivec2(dx, dy);

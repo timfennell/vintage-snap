@@ -39,8 +39,20 @@ object RawMerge {
         return out
     }
 
+    /** A frame's photosites binned 2 x 2 (black taken off): a grey picture for alignment. */
+    internal fun binnedOf(a: ShortArray, w: Int, h: Int, black: Float): FloatArray {
+        val bw = w / 2; val bh = h / 2
+        val o = FloatArray(bw * bh)
+        for (y in 0 until bh) { val r0 = 2 * y * w; val r1 = r0 + w
+            for (x in 0 until bw) { val i = 2 * x
+                o[y * bw + x] = ((a[r0 + i].toInt() and 0xFFFF) + (a[r0 + i + 1].toInt() and 0xFFFF) +
+                    (a[r1 + i].toInt() and 0xFFFF) + (a[r1 + i + 1].toInt() and 0xFFFF) - 4 * black)
+            } }
+        return o
+    }
+
     /** Merges [extras] into the negative at [bin] / [json]; returns how many frames went in. */
-    fun merge(bin: File, json: File, extras: List<ShortArray>, w: Int, h: Int, burst: File? = null): Int {
+    fun merge(bin: File, json: File, extras: List<ShortArray>, w: Int, h: Int, burst: File? = null, crop: Float = 1f): Int {
         if (extras.isEmpty()) return 1
         val t0 = System.currentTimeMillis()
         val meta = JSONObject(json.readText())
@@ -180,11 +192,16 @@ object RawMerge {
                 }
             }
             Trace.i("raw merge: frame ${k + 2} shifted %.2f,%.2f photosites, %d of %d tiles agree".format(2 * (fx + subX), 2 * (fy + subY), kept, tiles))
+            // For the super-resolution merge: the frame's precise place against the first, as an
+            // affine map (shift, a hand's slight turn, a rolling shutter's skew), fitted by Gauss-Newton
+            // (Lucas-Kanade) over the lens's crop on the binned images, from the shift found above.
+            val aff: FloatArray? = null       // fitted at development (RawSuperRes): not to hold up the shutter
             if (burst != null) {
                 val f = burst.name + ".f${burstFrames.length()}.raw16"
                 File(burst.parentFile, f).writeBytes(ByteBuffer.allocate(w * h * 2).order(ByteOrder.LITTLE_ENDIAN).also { b -> for (v in ex) b.putShort(v) }.array())
                 burstFrames.put(JSONObject().put("file", f).put("dx", 2.0 * (fx + subX)).put("dy", 2.0 * (fy + subY))
-                    .put("weights", JSONArray(wm.map { (it * 1000).toInt() / 1000.0 })))
+                    .put("weights", JSONArray(wm.map { (it * 1000).toInt() / 1000.0 }))
+                    .also { o -> aff?.let { o.put("aff", JSONArray(it.map { v -> v.toDouble() })) } })
             }
             used++
         }
@@ -201,10 +218,96 @@ object RawMerge {
         if (burst != null && burstFrames.length() > 1) {
             val tx = (w + tile - 1) / tile; val ty = (h + tile - 1) / tile
             File(burst.path + ".burst.json").writeText(JSONObject().put("width", w).put("height", h).put("tile", tile)
-                .put("tx", tx).put("ty", ty).put("frames", burstFrames).toString())
+                .put("tx", tx).put("ty", ty).put("frames", burstFrames)
+                // a single frame's own levels (the negative's are scaled when the sum is kept)
+                .put("black", JSONArray((0 until 4).map { blackArr.getDouble(it) })).put("white", white.toDouble()).toString())
         }
         json.writeText(meta.toString())
         Trace.i("raw merge: $used frames in ${System.currentTimeMillis() - t0} ms (${if (keepSum) "sum kept" else "mean"})")
         return used
+    }
+
+    /**
+     * Gauss-Newton fit of an affine map taking the first frame's binned picture [a] onto [b]
+     * (x' = L x + t), over the middle of the frame the lens's [crop] takes (a margin round it),
+     * started at the shift ([sx], [sy] binned px). Returned in photosite coordinates as
+     * L00, L01, L10, L11, t0, t1 (photosite centres at whole numbers): frame k's photosite for the
+     * first frame's q is L q + t. Samples that disagree strongly (something moving) count less.
+     */
+    internal fun fitAffine(a: FloatArray, b: FloatArray, w: Int, h: Int, sx: Float, sy: Float, crop: Float): FloatArray? {
+        // a light blur steadies the gradients
+        fun blur(src: FloatArray): FloatArray {
+            val t = FloatArray(w * h); val o = FloatArray(w * h)
+            for (y in 0 until h) for (x in 0 until w) { val l = src[y * w + maxOf(x - 1, 0)]; val r = src[y * w + minOf(x + 1, w - 1)]; t[y * w + x] = 0.25f * l + 0.5f * src[y * w + x] + 0.25f * r }
+            for (y in 0 until h) for (x in 0 until w) { val u = t[maxOf(y - 1, 0) * w + x]; val d = t[minOf(y + 1, h - 1) * w + x]; o[y * w + x] = 0.25f * u + 0.5f * t[y * w + x] + 0.25f * d }
+            return o
+        }
+        val cw = (w / maxOf(crop, 1f) * 1.25f).coerceAtMost(w - 40f); val ch = (h / maxOf(crop, 1f) * 1.25f).coerceAtMost(h - 40f)
+        val A = blur(a); val B = blur(b)
+        val cx = w / 2f; val cy = h / 2f
+        val x0 = (cx - cw / 2).toInt(); val x1 = (cx + cw / 2).toInt(); val y0 = (cy - ch / 2).toInt(); val y1 = (cy + ch / 2).toInt()
+        val step = maxOf(1, kotlin.math.round(kotlin.math.sqrt((x1 - x0) * (y1 - y0) / 60_000.0)).toInt())
+        // p: a, b, tx, c, d, ty about the centre: x' = (1+a) xc + b yc + tx + cx
+        val p = doubleArrayOf(0.0, 0.0, sx.toDouble(), 0.0, 0.0, sy.toDouble())
+        fun sample(img: FloatArray, x: Double, y: Double): Float {
+            val xi = kotlin.math.floor(x).toInt(); val yi = kotlin.math.floor(y).toInt()
+            if (xi < 1 || yi < 1 || xi >= w - 2 || yi >= h - 2) return Float.NaN
+            val fx = (x - xi).toFloat(); val fy = (y - yi).toFloat()
+            val i = yi * w + xi
+            val top = img[i] + (img[i + 1] - img[i]) * fx; val bot = img[i + w] + (img[i + w + 1] - img[i + w]) * fx
+            return top + (bot - top) * fy
+        }
+        var scale = 1.0
+        for (iter in 0 until 15) {
+            val H = DoubleArray(36); val g = DoubleArray(6); var n = 0; var errSum = 0.0
+            val errs = ArrayList<Float>()
+            var y = y0
+            while (y < y1) {
+                var x = x0
+                while (x < x1) {
+                    val xc = x - cx; val yc = y - cy
+                    val wx = (1 + p[0]) * xc + p[1] * yc + p[2] + cx; val wy = p[3] * xc + (1 + p[4]) * yc + p[5] + cy
+                    val iv = sample(B, wx, wy)
+                    if (!iv.isNaN()) {
+                        val gx = (sample(B, wx + 1, wy) - sample(B, wx - 1, wy)) * 0.5f
+                        val gy = (sample(B, wx, wy + 1) - sample(B, wx, wy - 1)) * 0.5f
+                        if (!gx.isNaN() && !gy.isNaN()) {
+                            val e = (iv - A[y * w + x]).toDouble()
+                            // Huber: big disagreements (motion) pulled in
+                            val r = kotlin.math.abs(e) / scale
+                            val wt = if (r <= 1.345) 1.0 else 1.345 / r
+                            val j = doubleArrayOf((gx * xc).toDouble(), (gx * yc).toDouble(), gx.toDouble(), (gy * xc).toDouble(), (gy * yc).toDouble(), gy.toDouble())
+                            for (u in 0 until 6) { g[u] += wt * j[u] * e; for (v in u until 6) H[u * 6 + v] += wt * j[u] * j[v] }
+                            n++; errSum += e * e; if (errs.size < 4000 && (n and 15) == 0) errs.add(kotlin.math.abs(e).toFloat())
+                        }
+                    }
+                    x += step
+                }
+                y += step
+            }
+            if (n < 1000) return null
+            for (u in 0 until 6) for (v in 0 until u) H[u * 6 + v] = H[v * 6 + u]
+            val d = solve6(H, g) ?: return null
+            for (u in 0 until 6) p[u] -= d[u]
+            errs.sort(); if (errs.isNotEmpty()) scale = maxOf(errs[errs.size / 2] * 1.4826, 1e-3)
+            if (kotlin.math.abs(d[2]) < 0.002 && kotlin.math.abs(d[5]) < 0.002 && kotlin.math.abs(d[0]) < 1e-6 && kotlin.math.abs(d[4]) < 1e-6) break
+        }
+        if (kotlin.math.abs(p[2] - sx) > 3 || kotlin.math.abs(p[5] - sy) > 3 || kotlin.math.abs(p[0]) > 0.01 || kotlin.math.abs(p[1]) > 0.01) return null
+        // binned centred -> photosites: binned centre xb = (xs - 0.5) / 2; xs' = 2 xb' + 0.5
+        val l00 = 1 + p[0]; val l01 = p[1]; val l10 = p[3]; val l11 = 1 + p[4]
+        val ox = 0.5 + 2 * cx; val oy = 0.5 + 2 * cy           // photosite coords of the binned centre, as xs = 2(xb) + 0.5 with xb = cx
+        val t0 = 2 * p[2] + ox - (l00 * ox + l01 * oy); val t1 = 2 * p[5] + oy - (l10 * ox + l11 * oy)
+        return floatArrayOf(l00.toFloat(), l01.toFloat(), l10.toFloat(), l11.toFloat(), t0.toFloat(), t1.toFloat())
+    }
+
+    private fun solve6(Hm: DoubleArray, g: DoubleArray): DoubleArray? {
+        val a = Array(6) { r -> DoubleArray(7) { c -> if (c < 6) Hm[r * 6 + c] else g[r] } }
+        for (c in 0 until 6) {
+            var piv = c; for (r in c + 1 until 6) if (kotlin.math.abs(a[r][c]) > kotlin.math.abs(a[piv][c])) piv = r
+            if (kotlin.math.abs(a[piv][c]) < 1e-12) return null
+            val t = a[c]; a[c] = a[piv]; a[piv] = t
+            for (r in 0 until 6) if (r != c) { val f = a[r][c] / a[c][c]; for (k in c until 7) a[r][k] -= f * a[c][k] }
+        }
+        return DoubleArray(6) { a[it][6] / a[it][it] }
     }
 }

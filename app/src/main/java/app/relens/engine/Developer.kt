@@ -280,9 +280,16 @@ class Developer(private val context: Context) {
                 val ex1 = minOf(1f, c[0] + c[2] + mx); val ey1 = minOf(1f, c[1] + c[3] + my)
                 val rect = floatArrayOf(ex0, ey0, ex1 - ex0, ey1 - ey0)
                 val sw = (w * rect[2] / c[2]).toInt(); val sh = (h * rect[3] / c[3]).toInt()
-                val sr = runCatching { RawSuperRes.develop(g, burstJson, rawMeta!!, rect, sw, sh) }
+                val sr = runCatching { RawSuperRes.develop(g, burstJson, rawMeta!!, rect, sw, sh, job.crop) }
                     .onFailure { Trace.w("super-res failed: the single merged frame instead", it) }.getOrNull()
                 if (sr != null) {
+                    // a test develop: both sources dumped (super-res, and the merged negative's whole frame) to compare
+                    if (!job.publish) runCatching {
+                        val td = context.getExternalFilesDir("tests")
+                        writeHalf(g, sr.tex, sr.width, sr.height, File(td, "src_sr_${sr.width}x${sr.height}.f16"))
+                        writeHalf(g, rp.tex, rp.width, rp.height, File(td, "src_raw_${rp.width}x${rp.height}.f16"))
+                        File(td, "src_rect.txt").writeText(rect.joinToString(" "))
+                    }
                     src = sr.tex
                     srcRect = floatArrayOf((c[0] - ex0) / rect[2], (c[1] - ey0) / rect[3], c[2] / rect[2], c[3] / rect[3])
                     lap("super-res")
