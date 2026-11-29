@@ -54,7 +54,8 @@ object Chassis {
         soft.getPixels(glowPx, 0, 24, 0, 0, 24, 36); soft.recycle()
         // (a black frame from the preview isn't the scene: skip it unless the dark lasts)
         var sum = 0L; for (c in glowPx) sum += ((c shr 16) and 0xFF) + ((c shr 8) and 0xFF) + (c and 0xFF)
-        if (sum / (glowPx.size * 3) < 6 && glowPrimed) { if (++glowDark < 8) return } else glowDark = 0
+        val blind = System.currentTimeMillis() < blindUntil
+        if (sum / (glowPx.size * 3) < 6 && glowPrimed) { if (blind || ++glowDark < 8) return } else { glowDark = 0; blindUntil = 0L }
         val k = if (glowPrimed) 0.40f else 1f
         for (i in glowPx.indices) {
             val c = glowPx[i]
@@ -70,6 +71,13 @@ object Chassis {
     }
 
     private var darkRun = 0
+    /**
+     * While a picture is taken the preview goes black (the camera is busy, then re-opens): the
+     * reflected world keeps the scene it had until the camera sees again (a bright frame), or
+     * a few seconds have passed (a scene that really is dark).
+     */
+    @Volatile private var blindUntil = 0L
+    fun holdThroughCapture() { blindUntil = System.currentTimeMillis() + 5000 }
     private var tSky = floatArrayOf(0.62f, 0.66f, 0.72f); private var tHorizon = floatArrayOf(0.40f, 0.38f, 0.34f); private var tGround = floatArrayOf(0.30f, 0.25f, 0.20f)
 
     /** Called often (~25 a second): eases the shown tones a small step toward the scene's, a smooth dissolve. */
@@ -101,7 +109,7 @@ object Chassis {
         // scene: ignore a sudden collapse unless it lasts (a real dark scene persists)
         val lum = (s.sum() + m.sum() + gr.sum()) / 9f
         val was = (sky.sum() + horizon.sum() + ground.sum()) / 9f
-        if (lum < 0.04f || lum < was * 0.4f) { if (++darkRun < 6) return } else darkRun = 0
+        if (lum < 0.04f || lum < was * 0.4f) { if (System.currentTimeMillis() < blindUntil || ++darkRun < 6) return } else { darkRun = 0; blindUntil = 0L }
         // the new scene becomes the target; [tick] dissolves the shown tones toward it
         tSky = s; tHorizon = m; tGround = gr
     }

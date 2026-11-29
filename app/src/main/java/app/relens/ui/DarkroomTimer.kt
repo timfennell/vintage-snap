@@ -91,13 +91,6 @@ object DarkroomTimer {
         m.preTranslate(-c.x, -c.y); m.postTranslate(c.x, c.y); cv.concat(m)
         cv.drawBitmap(p.dial.core, null, dst, bmp)
         cv.drawBitmap(p.dial.glow, null, dst, add)
-        // three painted marks on the case by the switch, at the lower right: a crooked little row
-        switchMark.maskFilter = android.graphics.BlurMaskFilter(maxOf(r * 0.006f * zoom, 0.6f) / zoom, android.graphics.BlurMaskFilter.Blur.NORMAL)
-        switchMark.alpha = (235 * breathe).toInt()
-        for ((dx, dy, a) in listOf(Triple(0.70f, 0.905f, 18f), Triple(0.825f, 0.85f, 24f), Triple(0.95f, 0.91f, 14f))) {
-            val x = c.x + dx * r; val y = c.y + dy * r; val h = r * 0.026f
-            cv.save(); cv.rotate(a, x, y); cv.drawRect(x - h, y - h, x + h, y + h, switchMark); cv.restore()
-        }
         val left = remainingS.coerceAtLeast(0f)
         for ((l, s) in listOf(p.minute to (left / 60f % 60f), p.second to (left % 60f))) {
             cv.save(); cv.rotate(s / 60f * 360f, c.x, c.y)
@@ -112,7 +105,6 @@ object DarkroomTimer {
 
     private val tilt = android.graphics.Camera()
     private val m = android.graphics.Matrix()
-    private val switchMark = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = android.graphics.Color.rgb((LR * 255 * 0.9f).toInt(), (LG * 255 * 0.9f).toInt(), (LB * 255 * 0.9f).toInt()) }
     private val hub = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF010201.toInt() }
 
     /** Seconds left on the timer for a development started at [startMs], expected to take [setS]. */

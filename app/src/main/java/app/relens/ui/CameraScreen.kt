@@ -85,6 +85,10 @@ import kotlin.math.sin
  */
 @Composable
 fun CameraScreen(body: Body, haptics: Haptics, openBag: () -> Unit, openFilm: () -> Unit, openDarkroom: () -> Unit) {
+    // the film's run out: once the crank has stopped, the film shelf comes up for the next roll
+    androidx.compose.runtime.LaunchedEffect(body.rollEnded) {
+        if (body.rollEnded && !body.endOffered) { kotlinx.coroutines.delay(1600); if (body.rollEnded && !body.endOffered) { body.endOffered = true; openFilm() } }
+    }
     val liveD by body.rig.liveFocusD.collectAsState()
     val sceneEV by body.rig.sceneEV.collectAsState()
     BrassLightSensor()
@@ -185,13 +189,18 @@ fun CameraScreen(body: Body, haptics: Haptics, openBag: () -> Unit, openFilm: ()
                 .graphicsLayer { translationY = shake.value * density }
                 .clip(RoundedCornerShape(6.dp)).background(Color.Black)) {
                 val shiftView = Movements.keystone(lens, floatArrayOf(body.shiftX, body.shiftY))
+                // Focus breathing, as in Vintage Click: focused closer, the lens moves out and its
+                // view narrows by its magnification (an internal-focus lens, breathing < 0, widens)
+                val liveD by body.rig.liveFocusD.collectAsState()
+                val breathe by animateFloatAsState(body.breathing(framing?.crop ?: 1f, liveD),
+                    androidx.compose.animation.core.spring(dampingRatio = 1f, stiffness = 120f), label = "breathing")
                 Finder(body, framing?.crop ?: 1f, Modifier.fillMaxSize()
                     .graphicsLayer {
                         // The shift lens's perspective, live (the print gets the same turn in the shader).
                         rotationX = -Math.toDegrees(shiftView[0].toDouble()).toFloat()
                         rotationY = Math.toDegrees(shiftView[1].toDouble()).toFloat()
                         cameraDistance = lens.focalMM / 36f * maxOf(size.width, size.height) / density / 72f * 8f
-                        val z = 1f + 0.9f * (kotlin.math.abs(shiftView[0]) + kotlin.math.abs(shiftView[1]))
+                        val z = (1f + 0.9f * (kotlin.math.abs(shiftView[0]) + kotlin.math.abs(shiftView[1]))) * breathe
                         scaleX = z; scaleY = z
                     }
                     // the lens's blur, live: depth of field from the live depth map, and a tilt's plane
@@ -303,7 +312,7 @@ fun CameraScreen(body: Body, haptics: Haptics, openBag: () -> Unit, openFilm: ()
                     modifier = Modifier.clickable { body.centreMovements(); haptics.click() })
                 Movement.None -> Led(if (ringM == null) "AF" else "MF", cells = 2)
             }
-            Led("${body.framesLeft}", cells = 2)
+            Led("${body.framesShown}", cells = 2)
         }
 
       }
@@ -397,7 +406,7 @@ fun CameraScreen(body: Body, haptics: Haptics, openBag: () -> Unit, openFilm: ()
             }
             val mid = H * 0.52f
             // the winder
-            at(W * 0.125f, mid, 92.dp, 92.dp) { FilmRewindKnob(body.counterShows) { openFilm(); haptics.click() } }
+            at(W * 0.125f, mid, 92.dp, 92.dp) { FilmRewindKnob(body.counterShows, body.rollEnded) { openFilm(); haptics.click() } }
             // the parallax slide, its label engraved above
             if (body.parallaxAvailable) {
                 // the slide's ball on the DOF ball's centre line (mid + 18): LED 10 + gap 5 + slide 24
@@ -1272,9 +1281,10 @@ private fun BrassLightSensor() {
 
 /** The film rewind knob in polished brass, turning a step with every frame wound on. */
 @Composable
-private fun FilmRewindKnob(frame: Int, onTap: () -> Unit) {
-    // counter-clockwise as the film winds on (a positive shader angle turns it that way on screen)
-    val angle by animateFloatAsState(frame * 240f,
+private fun FilmRewindKnob(frame: Int, jammed: Boolean, onTap: () -> Unit) {
+    // counter-clockwise as the film winds on (a positive shader angle turns it that way on screen);
+    // on the last frame the film runs out and the wind stops short against the tape
+    val angle by animateFloatAsState(frame * 240f - if (jammed) 160f else 0f,
         androidx.compose.animation.core.tween(durationMillis = 600, delayMillis = 500,
             easing = androidx.compose.animation.core.FastOutSlowInEasing), label = "rewind")
     val shader = remember { if (android.os.Build.VERSION.SDK_INT >= 33) android.graphics.RuntimeShader(REWIND_KNOB_AGSL) else null }

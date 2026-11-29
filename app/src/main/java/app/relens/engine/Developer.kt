@@ -64,6 +64,9 @@ data class DevelopJob(
     val plate: Boolean = true,
     /** Written into the print's EXIF user comment: the light table reads the frame back from it. */
     val note: String = "",
+    /** The roll's first frame (fogged at loading) or its tail (cut short where the film ran out). */
+    val rollEnd: app.relens.film.RollEnds.Kind = app.relens.film.RollEnds.Kind.None,
+    val rollSeed: Long = 0L,
 )
 
 /** The smallest long side a cropped print is developed at (it's enlarged up to 2x to get there). */
@@ -498,6 +501,7 @@ class Developer(private val context: Context) {
         g.deleteTextures(src, dispLo, guideLo, out)
         val print = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { it.copyPixelsFromBuffer(buf) }
         lap("readback")
+        if (job.rollEnd != app.relens.film.RollEnds.Kind.None) { app.relens.film.RollEnds.apply(print, job.rollEnd, job.rollSeed, job.stock.blackAndWhite); lap("roll end") }
 
         val name = "VINTAGESNAP_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date()) + "_%02d".format(job.frame)
         // The print in high dynamic range as a linear DNG: streamed off the GPU in strips.

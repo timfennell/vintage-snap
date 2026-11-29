@@ -45,6 +45,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -105,24 +106,28 @@ fun LightTableScreen(body: Body, onBack: () -> Unit, openBench: () -> Unit, init
         BoxWithConstraints(Modifier.fillMaxSize().loupe(scale)) {
             val wPx = constraints.maxWidth.toFloat(); val hPx = constraints.maxHeight.toFloat()
             val table = remember(constraints.maxWidth, constraints.maxHeight) { tableGlass(constraints.maxWidth, constraints.maxHeight) }
-            // Film millimetres to pixels: three strips across the table at 1x.
-            val cols = 3
-            val mm = wPx / (cols * 35f + (cols + 1) * 6f)
+            // Film millimetres to pixels: four columns of strips across the table at 1x.
+            val cols = 4
+            val mm = wPx / (cols * 35f + (cols + 1) * 4f)
             val stripLen = { n: Int -> (n * 38f + 4f) }
             // below the status bar and the table's title
             val top = with(androidx.compose.ui.platform.LocalDensity.current) { 110.dp.toPx() }
             // each day starts a new row of strips under its date, written on the glass
             val dayLabel = 14f
             val stripRects = ArrayList<Rect>(); val labelAt = ArrayList<Offset>()
+            // Masonry: each strip goes down the column that's shortest so far, so short strips
+            // (a frame or two of a roll) pack together with barely a gap; a day starts below
+            // the longest column of the one before.
             run {
-                var y = top; var col = 0; var lastDay = -1
+                val colY = FloatArray(cols); var lastDay = -1
                 for ((i, st) in strips.withIndex()) {
                     if (stripDay[i] != lastDay) {
-                        if (lastDay >= 0) y += (stripLen(6) + 10f) * mm
-                        labelAt += Offset(6f * mm, y); y += dayLabel * mm; col = 0; lastDay = stripDay[i]
-                    } else if (col == cols) { col = 0; y += (stripLen(6) + 10f) * mm }
-                    stripRects += Rect(Offset((6f + col * 41f) * mm, y), Size(35f * mm, stripLen(st.size) * mm))
-                    col++
+                        val y = if (lastDay >= 0) colY.max() + 6f * mm else top
+                        labelAt += Offset(4f * mm, y); colY.fill(y + dayLabel * mm); lastDay = stripDay[i]
+                    }
+                    var c = 0; for (k in 1 until cols) if (colY[k] < colY[c] - 0.5f) c = k
+                    stripRects += Rect(Offset((4f + c * 39f) * mm, colY[c]), Size(35f * mm, stripLen(st.size) * mm))
+                    colY[c] += (stripLen(st.size) + 3f) * mm
                 }
             }
             fun stripRect(i: Int, @Suppress("UNUSED_PARAMETER") n: Int) = stripRects[i]
@@ -377,10 +382,13 @@ private fun DrawScope.drawStrip(r: Rect, mm: Float, frames: List<DarkroomEntry>,
         val edge = if (first.bw) Color(0xD9CCCCCC) else Color(0xD9FFB34D)
         val style = TextStyle(color = edge, fontSize = (1.5f * mm).toSp(), fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, letterSpacing = (0.2f * mm).toSp())
         val name = "${first.stock.uppercase()}  SAFETY FILM"
-        rotate(90f, pivot = Offset(r.left + 0.5f * mm, r.top + 3f * mm)) {
-            var x = 0f
-            val t = measurer.measure(name, style)
-            while (x < r.height - 10 * mm) { drawText(t, topLeft = Offset(r.left + 0.5f * mm + x, r.top + 3f * mm - t.size.height)); x += 115 * mm }
+        // cut with the film: on a short strip the name runs off its end
+        clipRect(r.left, r.top, r.right, r.bottom) {
+            rotate(90f, pivot = Offset(r.left + 0.5f * mm, r.top + 3f * mm)) {
+                var x = 0f
+                val t = measurer.measure(name, style)
+                while (x < r.height - 10 * mm) { drawText(t, topLeft = Offset(r.left + 0.5f * mm + x, r.top + 3f * mm - t.size.height)); x += 115 * mm }
+            }
         }
         for ((j, e) in frames.withIndex()) {
             val fr = frameRect(j)

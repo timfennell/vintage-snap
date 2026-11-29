@@ -241,6 +241,17 @@ class Body(app: Application) : AndroidViewModel(app) {
     var centreD by mutableStateOf<Float?>(null); private set
 
     /** The focus distance the finder shows, dioptres: the ring's, or the lens's own on autofocus. */
+    /**
+     * Focus breathing, as in Vintage Click: focused closer, the lens moves out and its view narrows
+     * by its magnification (an internal-focus lens, breathing < 0, widens a little). The scale on
+     * the camera's crop, for the finder and the print alike; never wider than the camera sees.
+     */
+    fun breathing(crop: Float, liveD: Float? = rig.liveFocusD.value): Float {
+        val d = (focusM?.let { if (it.isInfinite()) 0f else 1f / it } ?: liveD ?: 0f).coerceAtLeast(0f)
+        val fd = lens.focalMM * d
+        val mag = if (fd < 900f) fd / (1000f - fd) else 9f
+        return (1f + lens.breathing * mag).coerceIn(maxOf(0.5f, 1f / maxOf(crop, 0.01f)), 2f)
+    }
     val finderFocusD: Float? get() = focusM?.let { if (it.isInfinite()) liveFarD ?: 0f else 1f / it } ?: rig.liveFocusD.value
     /** The scene's far end in the live depth (dioptres): where the ring's infinity focuses. */
     private val liveFarD: Float? get() = liveDepth.value?.let { ld ->
@@ -721,7 +732,15 @@ class Body(app: Application) : AndroidViewModel(app) {
         rig.manualFocus(focusM?.let { if (it.isInfinite()) 0f else 1f / it })
     }
     val stock get() = filmStocks[stockIndex]
-    val framesLeft get() = stock.exposures - framesShot
+    /** The frames a roll squeezes out past its box count (0-2, chosen as it's loaded): the last may be cut short. */
+    var rollExtra by mutableIntStateOf(prefs.getInt("extra", 1)); private set
+    val framesLeft get() = stock.exposures + rollExtra - framesShot
+    /** The frames left as the counter tells it (the box count; the extra ones are a surprise). */
+    val framesShown get() = maxOf(0, stock.exposures - framesShot)
+    /** The film has run out: the crank stopped on the last frame. Cleared when a roll is loaded. */
+    var rollEnded by mutableStateOf(framesLeft <= 0); private set
+    /** The film shelf has come up for the finished roll once (backing out of it doesn't bring it back). */
+    var endOffered = framesLeft <= 0
     val ratedEI get() = stock.iso * 2f.pow(push)
 
     /** The f-number under the aperture ring's index (stops snap; between them while turning). */
@@ -818,6 +837,8 @@ class Body(app: Application) : AndroidViewModel(app) {
 
     fun loadRoll(stock: Int, pushStops: Int) {
         stockIndex = stock; push = pushStops; framesShot = 0; counterShows = 0; rollNumber++
+        rollExtra = listOf(0, 1, 1, 2).random(); rollEnded = false; endOffered = false
+        prefs.edit().putInt("extra", rollExtra).apply()
         save()
     }
 
@@ -839,12 +860,14 @@ class Body(app: Application) : AndroidViewModel(app) {
         // the roll finished: a fresh roll of the same film (and rating) goes in, and the frame is its first
         if (framesLeft <= 0) loadRoll(stockIndex, push)
         busy = true
+        Chassis.holdThroughCapture()            // the reflected world keeps its scene while the preview is black
         message = null
         val frame = framesShot + 1
         val lens = lens; val n = fNumber; val fm = focusM; val stock = stock; val push = push
         val fx = focusX; val fy = focusY
         val tilt = floatArrayOf(tiltX, tiltY); val shift = floatArrayOf(shiftX, shiftY)
         val filter = filter
+        val breathe = breathing(rig.framing.value?.crop ?: 1f)     // the view as the finder showed it
         // the exposure at the shutter: the hero frame's metered brightness against the settings
         val stops = (rig.lastEV ?: rig.sceneEV.value)?.let { exposureStops(it) } ?: 0f
         val recip = reciprocity(shutterSeconds)
@@ -896,19 +919,27 @@ class Body(app: Application) : AndroidViewModel(app) {
                     else if (!parallaxIntroSeen) dismissParallaxIntro()
                 }
                 counterShows = framesShot           // the lever's stroke turns the counter (with its sound)
+                if (framesLeft <= 0) rollEnded = true   // the crank stops: the film's run out
                 onShot()
+                Chassis.holdThroughCapture()        // ...and while the camera re-opens
                 busy = false
                 entry.devStart = System.currentTimeMillis(); entry.devSet = devEstimate; entry.push = push
                 darkroom.add(0, entry)
                 if (!developer.modelFile.exists()) {
                     entry.status = "no depth models yet: download them from the camera screen"; return@launch
                 }
+                val endKind = when {
+                    frame == 1 -> app.relens.film.RollEnds.Kind.FirstFrame
+                    rollExtra > 0 && frame == stock.exposures + rollExtra && (rollNumber * 31 + frame) % 5 < 3 -> app.relens.film.RollEnds.Kind.Tail
+                    else -> app.relens.film.RollEnds.Kind.None
+                }
                 val p = developer.develop(DevelopJob(exp.jpeg, exp.dng, fx, fy, exp.cameraFocusD, lens, n, fm, stock, push, frame, tilt, shift,
-                    filter = filter, crop = framing.crop, focalOverLong = framing.camera.focalMM / framing.camera.sensorLongMM,
+                    filter = filter, crop = framing.crop * breathe, focalOverLong = framing.camera.focalMM / framing.camera.sensorLongMM,
                     // the sweep's distances, measured on this very frame
                     afSamples = swept, exposureStops = stops, saveDng = dngOut, reciprocity = recip,
                     note = org.json.JSONObject().put("roll", entry.roll).put("frame", entry.frame).put("stock", entry.stock).put("push", push)
-                        .put("bw", entry.bw).put("label", entry.label).toString()))
+                        .put("bw", entry.bw).put("label", entry.label).toString(),
+                    rollEnd = endKind, rollSeed = rollNumber * 1_000_003L + frame))
                 // every autofocus frame teaches the focus calibration: ARCore's measure fully, Metric3D's a third
                 if (lockRaw != null) when {
                     p.arFocusD != null -> learnFocus(heroCam, lockRaw, p.arFocusD, 1f)
