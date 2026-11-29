@@ -226,7 +226,7 @@ private fun ColumnScope.FilmShelf(body: Body, haptics: Haptics, onLoaded: () -> 
             Text("▶", color = Palette.amber, fontSize = 22.sp, modifier = Modifier.clickable { if (push < 3) { push++; haptics.click() } }.padding(12.dp))
         }
         Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).background(Palette.amber)
-            .clickable { body.loadRoll(choice, push); haptics.filmLoaded(); onLoaded() }.padding(14.dp), contentAlignment = Alignment.Center) {
+            .clickable { body.loadRoll(choice, push); body.filmGoingIn(haptics.filmLoaded()); onLoaded() }.padding(14.dp), contentAlignment = Alignment.Center) {
             Text("LOAD ${filmStocks[choice].name.uppercase()}", color = Palette.leather, fontWeight = FontWeight.Bold)
         }
     if (looking && sampleEntry != null) FilmLoupe(sampleEntry) { looking = false }

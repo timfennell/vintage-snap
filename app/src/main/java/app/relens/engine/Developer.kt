@@ -67,6 +67,8 @@ data class DevelopJob(
     /** The roll's first frame (fogged at loading) or its tail (cut short where the film ran out). */
     val rollEnd: app.relens.film.RollEnds.Kind = app.relens.film.RollEnds.Kind.None,
     val rollSeed: Long = 0L,
+    /** First frame: how much of the loading was still to go when it was shot (1 = at once): the fog's reach. */
+    val rollEndAmount: Float = 1f,
 )
 
 /** The smallest long side a cropped print is developed at (it's enlarged up to 2x to get there). */
@@ -501,7 +503,7 @@ class Developer(private val context: Context) {
         g.deleteTextures(src, dispLo, guideLo, out)
         val print = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { it.copyPixelsFromBuffer(buf) }
         lap("readback")
-        if (job.rollEnd != app.relens.film.RollEnds.Kind.None) { app.relens.film.RollEnds.apply(print, job.rollEnd, job.rollSeed, job.stock.blackAndWhite); lap("roll end") }
+        if (job.rollEnd != app.relens.film.RollEnds.Kind.None) { app.relens.film.RollEnds.apply(print, job.rollEnd, job.rollSeed, job.stock.blackAndWhite, job.rollEndAmount); lap("roll end") }
 
         val name = "VINTAGESNAP_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date()) + "_%02d".format(job.frame)
         // The print in high dynamic range as a linear DNG: streamed off the GPU in strips.
@@ -510,8 +512,16 @@ class Developer(private val context: Context) {
         if (linTex != 0) {
             runCatching {
                 val dng = File(context.getExternalFilesDir("prints"), "$name.dng")
+                // the roll's end (the loading fog, the film's end) is on the DNG too
+                val mask = if (job.rollEnd != app.relens.film.RollEnds.Kind.None)
+                    app.relens.film.RollEnds.Mask(job.rollEnd, w, h, job.rollSeed, job.stock.blackAndWhite, job.rollEndAmount) else null
+                val tmp = FloatArray(2); val col = FloatArray(3)
                 DngWriter.write(dng, w, h, "Vintage Snap", job.lens.name, "Vintage Snap (${job.stock.name})") { y0, n, into ->
                     g.readFloatRows(linTex, w, y0, n, into)
+                    if (mask != null) {
+                        val fb = into.asFloatBuffer()
+                        for (yy in 0 until n) for (x in 0 until w) mask.applyLinear(x, y0 + yy, fb, (yy * w + x) * 4, tmp, col)
+                    }
                 }
                 Trace.i("DNG: ${dng.length() / 1_000_000} MB")
                 if (job.publish) { dngUri = publish(dng, "$name.dng", "image/x-adobe-dng"); if (dngUri != null) dng.delete() }

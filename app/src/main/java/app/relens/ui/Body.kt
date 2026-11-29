@@ -835,6 +835,15 @@ class Body(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** While the film is still being loaded (its sound playing): a frame shot now is fogged. */
+    private var loadingFrom = 0L; private var loadingUntil = 0L
+    fun filmGoingIn(ms: Long) { loadingFrom = System.currentTimeMillis(); loadingUntil = loadingFrom + ms }
+    /** How much of the loading is still to go, 1 just loaded .. 0 done (or not loading). */
+    private fun loadingLeft(): Float {
+        val now = System.currentTimeMillis()
+        return if (now >= loadingUntil || loadingUntil <= loadingFrom) 0f else (loadingUntil - now).toFloat() / (loadingUntil - loadingFrom)
+    }
+
     fun loadRoll(stock: Int, pushStops: Int) {
         stockIndex = stock; push = pushStops; framesShot = 0; counterShows = 0; rollNumber++
         rollExtra = listOf(0, 1, 1, 2).random(); rollEnded = false; endOffered = false
@@ -868,6 +877,7 @@ class Body(app: Application) : AndroidViewModel(app) {
         val tilt = floatArrayOf(tiltX, tiltY); val shift = floatArrayOf(shiftX, shiftY)
         val filter = filter
         val breathe = breathing(rig.framing.value?.crop ?: 1f)     // the view as the finder showed it
+        val fogLeft = if (framesShot == 0) loadingLeft() else 0f   // shot while the film was still going in
         // the exposure at the shutter: the hero frame's metered brightness against the settings
         val stops = (rig.lastEV ?: rig.sceneEV.value)?.let { exposureStops(it) } ?: 0f
         val recip = reciprocity(shutterSeconds)
@@ -929,7 +939,7 @@ class Body(app: Application) : AndroidViewModel(app) {
                     entry.status = "no depth models yet: download them from the camera screen"; return@launch
                 }
                 val endKind = when {
-                    frame == 1 -> app.relens.film.RollEnds.Kind.FirstFrame
+                    frame == 1 && fogLeft > 0f -> app.relens.film.RollEnds.Kind.FirstFrame
                     rollExtra > 0 && frame == stock.exposures + rollExtra && (rollNumber * 31 + frame) % 5 < 3 -> app.relens.film.RollEnds.Kind.Tail
                     else -> app.relens.film.RollEnds.Kind.None
                 }
@@ -939,7 +949,7 @@ class Body(app: Application) : AndroidViewModel(app) {
                     afSamples = swept, exposureStops = stops, saveDng = dngOut, reciprocity = recip,
                     note = org.json.JSONObject().put("roll", entry.roll).put("frame", entry.frame).put("stock", entry.stock).put("push", push)
                         .put("bw", entry.bw).put("label", entry.label).toString(),
-                    rollEnd = endKind, rollSeed = rollNumber * 1_000_003L + frame))
+                    rollEnd = endKind, rollSeed = rollNumber * 1_000_003L + frame, rollEndAmount = fogLeft))
                 // every autofocus frame teaches the focus calibration: ARCore's measure fully, Metric3D's a third
                 if (lockRaw != null) when {
                     p.arFocusD != null -> learnFocus(heroCam, lockRaw, p.arFocusD, 1f)

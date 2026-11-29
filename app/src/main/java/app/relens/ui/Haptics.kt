@@ -34,7 +34,8 @@ class Haptics(context: Context) {
     /** A lens off the mount and another on. */
     fun lensMounted() { clunk(); sounds.play(Sounds.Event.LENS) }
     /** A new roll loaded. */
-    fun filmLoaded() { clunk(); sounds.play(Sounds.Event.FILM) }
+    /** Returns how long the loading sound runs, ms: the film is still going in meanwhile. */
+    fun filmLoaded(): Long { clunk(); return sounds.play(Sounds.Event.FILM) }
     /** The lever winding the next frame on, after each shot. */
     fun advance() {
         sounds.play(Sounds.Event.ADVANCE)

@@ -41,6 +41,8 @@ class Sounds(context: Context) {
         return if ("." in token || d <= 1f) d else 1f / d
     }
 
+    private val lengths = HashMap<String, Long>(); private val ids = HashMap<Int, String>()
+
     init {
         val files = context.assets.list("sounds")?.sorted() ?: emptyList()
         for (f in files) {
@@ -54,7 +56,13 @@ class Sounds(context: Context) {
             // "shutter-change" are not.
             val mine = files.filter { f -> e.names.any { n -> Regex("^${Regex.escape(n)}-\\d+\\.m4a$").matches(f) || f == "$n.m4a" } &&
                 !(e == Event.SHUTTER) }                     // the shutter's takes are chosen by speed (fire)
-            takes[e] = mine.map { f -> context.assets.openFd("sounds/$f").use { pool.load(it, 1) } }.toMutableList()
+            takes[e] = mine.map { f -> context.assets.openFd("sounds/$f").use { fd ->
+                // each take's length (the film loading's tells how long the film is still going in)
+                runCatching { android.media.MediaMetadataRetriever().run {
+                    setDataSource(fd.fileDescriptor, fd.startOffset, fd.length)
+                    val ms = extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull(); release(); ms } }
+                    .getOrNull()?.let { lengths[f] = it }
+                pool.load(fd, 1).also { ids[it] = f } } }.toMutableList()
         }
         app.relens.Trace.i("sound takes: " + Event.entries.joinToString { "${it.name.lowercase()} x${takes[it]?.size ?: 0}" })
     }
@@ -74,14 +82,16 @@ class Sounds(context: Context) {
         pool.play(id, v, v, 1, 0, 1f)
     }
 
-    fun play(e: Event, volume: Float = 1f) {
-        val list = takes[e] ?: return
-        if (list.isEmpty()) return
+    /** Plays [e] and returns how long the take lasts, ms (0 if unknown). */
+    fun play(e: Event, volume: Float = 1f): Long {
+        val list = takes[e] ?: return 0L
+        if (list.isEmpty()) return 0L
         var i = Random.nextInt(list.size)
         if (list.size > 1 && i == last[e]) i = (i + 1) % list.size
         last[e] = i
         val v = volume * (0.85f + 0.15f * Random.nextFloat())
         val rate = 0.96f + 0.08f * Random.nextFloat()
         pool.play(list[i], v, v, 1, 0, rate)
+        return ((lengths[ids[list[i]]] ?: 0L) / rate).toLong()
     }
 }

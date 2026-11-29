@@ -8,13 +8,13 @@ import kotlin.random.Random
 
 /**
  * The ends of a roll, as they come back from the lab.
- *  - The first frame: the leader was loaded in daylight, so part of the frame is fogged right
+ *  - The first frame, shot while the film was still being loaded: part of it is fogged right
  *    through: blown to white (a creamy white with a hot orange-red fringe on colour film), with
  *    a clean line where the light stopped. That line is either soft and hazy, or ragged like
  *    torn paper, by the roll; a faint haze spills a little past it.
  *  - The tail: the last frame squeezed out past the box count, the film ran out under it. The
  *    picture stops part-way (unexposed negative prints black) at an edge of the same kinds.
- * Applied to the 8-bit print (the DNG keeps the clean frame).
+ * Applied to the print and to the DNG alike.
  */
 object RollEnds {
     enum class Kind { None, FirstFrame, Tail }
@@ -37,55 +37,75 @@ object RollEnds {
         return out
     }
 
-    fun apply(bmp: Bitmap, kind: Kind, seed: Long, bw: Boolean) {
+    /** Where on a frame the fog (or the film's end) lies: made once, read for the print and the DNG alike. */
+    class Mask(val kind: Kind, val w: Int, val h: Int, seed: Long, val bw: Boolean, amount: Float) {
+        private val upright = h >= w
+        private val fromStart: Boolean
+        private val reach: Float; private val slant: Float; private val soft: Float; private val haze: Float
+        private val edge: FloatArray
+        private val n = if (upright) w else h                // across the film
+        init {
+            val rnd = Random(seed)
+            fromStart = rnd.nextBoolean()                     // which end of the frame the light (or the film's end) is at
+            val torn = rnd.nextFloat() < 0.5f                 // the line: torn paper, or soft haze
+            // shot the moment the film went in, the fog takes most of the frame; near the end of the loading, a sliver.
+            // The tail keeps 40-80% of the picture.
+            reach = if (kind == Kind.FirstFrame) 0.03f + amount.coerceIn(0f, 1f) * (0.32f + rnd.nextFloat() * 0.18f) else 0.22f + rnd.nextFloat() * 0.38f
+            slant = (rnd.nextFloat() - 0.5f) * 0.04f
+            val len = if (upright) h else w
+            edge = if (torn) {
+                val fine = ragged(n, rnd, 6, 18f); val coarse = ragged(n, rnd, 2, 3f)
+                FloatArray(n) { coarse[it] * 0.025f + fine[it] * 0.012f }
+            } else {
+                val coarse = ragged(n, rnd, 3, 2.5f)
+                FloatArray(n) { coarse[it] * 0.03f }
+            }
+            // the line itself: a few pixels torn, a soft blur of a few percent hazy
+            soft = if (torn) 1.5f / len + 0.002f else 0.025f + rnd.nextFloat() * 0.04f
+            haze = 0.05f + rnd.nextFloat() * 0.10f            // the faint spill past it
+        }
+        /** Into [out]: the fog's (or the cut's) strength 0..1 at (x, y), and the bare line's t (the fringe's colour). */
+        fun at(x: Int, y: Int, out: FloatArray) {
+            val a0 = if (upright) y / h.toFloat() else x / w.toFloat()
+            val i = if (upright) x else y
+            val along = if (fromStart) a0 else 1f - a0
+            val inside = reach + edge[i] + slant * (i / n.toFloat() - 0.5f) - along
+            val t = smooth(-soft, soft, inside)
+            val spill = if (kind == Kind.FirstFrame && inside < 0f) haze * exp(inside / (soft + 0.05f)) else 0f
+            out[0] = min(1f, t + spill); out[1] = t
+        }
+        /** The fog's colour at line-strength [t]: a creamy white core, its fringe through yellow and orange to red. */
+        fun colour(t: Float, c: FloatArray) {
+            if (bw) { c[0] = 1f; c[1] = 1f; c[2] = 1f } else { c[0] = 1f; c[1] = 0.30f + 0.68f * t * t; c[2] = 0.08f + 0.82f * t * t * t }
+        }
+        /** Applies it to one linear RGB(A) float pixel at [o] (the DNG: the fog is blown, a little past diffuse white). */
+        fun applyLinear(x: Int, y: Int, px: java.nio.FloatBuffer, o: Int, tmp: FloatArray, col: FloatArray) {
+            at(x, y, tmp); val f = tmp[0]
+            if (f < 0.002f) return
+            if (kind == Kind.FirstFrame) {
+                colour(tmp[1], col)
+                for (c in 0..2) { val v = px.get(o + c); px.put(o + c, v + f * (col[c] * 1.6f - v).coerceAtLeast(0f)) }
+            } else for (c in 0..2) px.put(o + c, px.get(o + c) * (1f - f * 0.97f))
+        }
+    }
+
+    fun apply(bmp: Bitmap, kind: Kind, seed: Long, bw: Boolean, amount: Float = 1f) {
         if (kind == Kind.None) return
         val w = bmp.width; val h = bmp.height
-        val rnd = Random(seed)
-        val upright = h >= w
-        val fromStart = rnd.nextBoolean()                    // which end of the frame the light (or the film's end) is at
-        val torn = rnd.nextFloat() < 0.5f                    // the line: torn paper, or soft haze
-        // how far in, along the film: the fog takes a sliver to nearly half; the tail keeps 40-80%
-        val reach = if (kind == Kind.FirstFrame) 0.04f + rnd.nextFloat().let { it * it } * 0.38f else 0.22f + rnd.nextFloat() * 0.38f
-        val slant = (rnd.nextFloat() - 0.5f) * 0.04f
-        val n = if (upright) w else h                        // across the film
-        val len = if (upright) h else w                      // along it
-        // the line's wander across the film, in fractions of the frame's length
-        val edge = if (torn) {
-            val fine = ragged(n, rnd, 6, 18f); val coarse = ragged(n, rnd, 2, 3f)
-            FloatArray(n) { coarse[it] * 0.025f + fine[it] * 0.012f }
-        } else {
-            val coarse = ragged(n, rnd, 3, 2.5f)
-            FloatArray(n) { coarse[it] * 0.03f }
-        }
-        // the width of the line itself: a few pixels torn, a soft blur of a few percent hazy
-        val soft = if (torn) 1.5f / len + 0.002f else 0.025f + rnd.nextFloat() * 0.04f
-        val haze = 0.05f + rnd.nextFloat() * 0.10f            // the faint spill past it
-        val row = IntArray(w)
+        val m = Mask(kind, w, h, seed, bw, amount)
+        val row = IntArray(w); val tmp = FloatArray(2); val col = FloatArray(3)
         for (y in 0 until h) {
             bmp.getPixels(row, 0, w, 0, y, w, 1)
             for (x in 0 until w) {
-                val a0 = if (upright) y / h.toFloat() else x / w.toFloat()
-                val i = if (upright) x else y
-                val along = if (fromStart) a0 else 1f - a0
-                val across = i / n.toFloat()
-                // inside > 0: how far into the fogged (or film-less) part
-                val inside = reach + edge[i] + slant * (across - 0.5f) - along
-                val t = smooth(-soft, soft, inside)
-                val spill = if (inside < 0f) haze * exp(inside / (soft + 0.05f)) else 0f
-                if (t < 0.002f && spill < 0.002f) continue
+                m.at(x, y, tmp); val f = tmp[0]
+                if (f < 0.002f) continue
                 val c = row[x]
                 var r = ((c shr 16) and 0xFF) / 255f; var g = ((c shr 8) and 0xFF) / 255f; var b = (c and 0xFF) / 255f
                 if (kind == Kind.FirstFrame) {
-                    val f = min(1f, t + spill)
-                    // colour: the fogged core a creamy white, its fringe through yellow and orange to red
-                    val cr: Float; val cg: Float; val cb: Float
-                    if (bw) { cr = 1f; cg = 1f; cb = 1f } else {
-                        val k = t
-                        cr = 1f; cg = 0.30f + 0.68f * k * k; cb = 0.08f + 0.82f * k * k * k
-                    }
-                    r = 1f - (1f - r) * (1f - f * cr); g = 1f - (1f - g) * (1f - f * cg); b = 1f - (1f - b) * (1f - f * cb)
+                    m.colour(tmp[1], col)
+                    r = 1f - (1f - r) * (1f - f * col[0]); g = 1f - (1f - g) * (1f - f * col[1]); b = 1f - (1f - b) * (1f - f * col[2])
                 } else {
-                    val k = 1f - t * 0.97f
+                    val k = 1f - f * 0.97f
                     r *= k; g *= k; b *= k
                 }
                 row[x] = (0xFF shl 24) or ((r * 255).toInt().coerceIn(0, 255) shl 16) or ((g * 255).toInt().coerceIn(0, 255) shl 8) or (b * 255).toInt().coerceIn(0, 255)
@@ -94,5 +114,5 @@ object RollEnds {
         }
     }
 
-    private fun smooth(a: Float, b: Float, x: Float): Float { val t = ((x - a) / (b - a)).coerceIn(0f, 1f); return t * t * (3 - 2 * t) }
+    internal fun smooth(a: Float, b: Float, x: Float): Float { val t = ((x - a) / (b - a)).coerceIn(0f, 1f); return t * t * (3 - 2 * t) }
 }
