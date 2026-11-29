@@ -58,6 +58,15 @@ data class Framing(val camera: PhoneCamera, val crop: Float) {
     /** The print's long side in pixels (3:2: the short side is 2/3 of it). */
     val longPx: Int get() = (camera.pixels.width / crop).toInt()
     val megapixels: Float get() = longPx * longPx * 2f / 3f / 1e6f
+    /** Merged at super-resolution from the RAW burst (a lens that crops the camera a lot). */
+    val superRes: Boolean get() = camera.raw && crop >= Rig.SR_CROP
+    /** What the print holds: with super-resolution, the crop merged at up to twice its size (to a 3456 px long side). */
+    val printMegapixels: Float get() = if (!superRes) megapixels else {
+        val long = longPx * (3456f / longPx).coerceIn(1f, 2f)
+        long * long * 2f / 3f / 1e6f
+    }
+    /** For labels: "8.0 MP", with super-resolution marked. */
+    val mpLabel: String get() = "%.1f MP".format(printMegapixels) + if (superRes) " SR" else ""
     /** The focal length over the frame's long side after the crop (for Metric3D, the keystone). */
     val focalOverLong: Float get() = camera.focalMM / camera.sensorLongMM * crop
     /** The camera's role by its reach: ultra-wide, main or tele (for the bag). */
@@ -127,7 +136,7 @@ class Rig(private val context: Context) {
         for (l in lenses) {
             val fr = framingFor(l)
             val why = when {
-                fr != null -> "camera ${fr.camera.id}, crop %.2f, %.1f MP".format(fr.crop, fr.megapixels) +
+                fr != null -> "camera ${fr.camera.id}, crop %.2f, %.1f MP (print ${fr.mpLabel})".format(fr.crop, fr.megapixels) +
                     if (fr.camera.f36 > l.focalMM * 1.005f) " (at the camera's %.0f mm view)".format(fr.camera.f36) else ""
                 l.isFisheye -> "hidden: a fisheye"
                 usable.none { it.f36 <= l.focalMM * 1.35f } -> "hidden: wider than any camera"

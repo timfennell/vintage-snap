@@ -258,7 +258,7 @@ object RawMerge {
             return top + (bot - top) * fy
         }
         var scale = 1.0
-        for (iter in 0 until 15) {
+        for (iter in 0 until 20) {
             val H = DoubleArray(36); val g = DoubleArray(6); var n = 0; var errSum = 0.0
             val errs = ArrayList<Float>()
             var y = y0
@@ -285,14 +285,20 @@ object RawMerge {
                 }
                 y += step
             }
-            if (n < 1000) return null
+            if (n < 1000) { app.relens.Trace.i("super-res fit: too little overlap"); return null }
             for (u in 0 until 6) for (v in 0 until u) H[u * 6 + v] = H[v * 6 + u]
-            val d = solve6(H, g) ?: return null
+            // the first few steps move only the shift (a big hand movement first), then all six
+            val d = if (iter < 4) {
+                val a2 = H[2 * 6 + 2]; val b2 = H[2 * 6 + 5]; val c2 = H[5 * 6 + 5]; val det = a2 * c2 - b2 * b2
+                if (kotlin.math.abs(det) < 1e-12) return null
+                doubleArrayOf(0.0, 0.0, (c2 * g[2] - b2 * g[5]) / det, 0.0, 0.0, (a2 * g[5] - b2 * g[2]) / det)
+            } else solve6(H, g) ?: return null
             for (u in 0 until 6) p[u] -= d[u]
             errs.sort(); if (errs.isNotEmpty()) scale = maxOf(errs[errs.size / 2] * 1.4826, 1e-3)
-            if (kotlin.math.abs(d[2]) < 0.002 && kotlin.math.abs(d[5]) < 0.002 && kotlin.math.abs(d[0]) < 1e-6 && kotlin.math.abs(d[4]) < 1e-6) break
+            if (iter >= 4 && kotlin.math.abs(d[2]) < 0.002 && kotlin.math.abs(d[5]) < 0.002 && kotlin.math.abs(d[0]) < 1e-6 && kotlin.math.abs(d[4]) < 1e-6) break
         }
-        if (kotlin.math.abs(p[2] - sx) > 3 || kotlin.math.abs(p[5] - sy) > 3 || kotlin.math.abs(p[0]) > 0.01 || kotlin.math.abs(p[1]) > 0.01) return null
+        if (kotlin.math.abs(p[2] - sx) > 8 || kotlin.math.abs(p[5] - sy) > 8 || kotlin.math.abs(p[0]) > 0.03 || kotlin.math.abs(p[1]) > 0.03 ||
+            kotlin.math.abs(p[3]) > 0.03 || kotlin.math.abs(p[4]) > 0.03) { app.relens.Trace.i("super-res fit off its start (%.2f,%.2f vs %.2f,%.2f; %.4f %.4f): not used".format(p[2], p[5], sx, sy, p[0], p[1])); return null }
         // binned centred -> photosites: binned centre xb = (xs - 0.5) / 2; xs' = 2 xb' + 0.5
         val l00 = 1 + p[0]; val l01 = p[1]; val l10 = p[3]; val l11 = 1 + p[4]
         val ox = 0.5 + 2 * cx; val oy = 0.5 + 2 * cy           // photosite coords of the binned centre, as xs = 2(xb) + 0.5 with xb = cx

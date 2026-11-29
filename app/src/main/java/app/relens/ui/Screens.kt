@@ -120,7 +120,7 @@ fun LensBagScreen(body: Body, haptics: Haptics, onBack: () -> Unit, startShelf: 
                         val cam = fr?.cameraRole ?: "main"
                         // wider than any camera: shown at the widest view there is
                         val wider = fr != null && fr.camera.f36 > lens.focalMM * 1.005f
-                        Text("$iris · close ${(lens.minFocusM * 100).toInt()} cm$move · $cam %.1f MP".format(fr?.megapixels ?: 0f) +
+                        Text("$iris · close ${(lens.minFocusM * 100).toInt()} cm$move · $cam ${fr?.mpLabel ?: "-"}" +
                             if (wider) " · at the ultra-wide's %.0f mm view".format(fr!!.camera.f36) else "",
                             color = Palette.amber.copy(alpha = 0.75f), fontSize = 11.sp)
                     }

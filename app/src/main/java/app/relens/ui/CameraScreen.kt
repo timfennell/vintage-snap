@@ -176,7 +176,7 @@ fun CameraScreen(body: Body, haptics: Haptics, openBag: () -> Unit, openFilm: ()
             }
             Column(Modifier.clickable { openFilm() }, horizontalAlignment = Alignment.End) {
                 Text(body.stock.name, color = Palette.amber, fontSize = 12.sp)
-                Text("EI ${body.ratedEI.toInt()}${if (body.push != 0) " (%+d)".format(body.push) else ""} · ${if (raw) "RAW" else "JPEG"} · %.1f MP".format(framing?.megapixels ?: 0f),
+                Text("EI ${body.ratedEI.toInt()}${if (body.push != 0) " (%+d)".format(body.push) else ""} · ${if (raw) "RAW" else "JPEG"} · ${framing?.mpLabel ?: "-"}",
                     color = Palette.dim, fontSize = 10.sp)
             }
             Spacer(Modifier.width(10.dp))

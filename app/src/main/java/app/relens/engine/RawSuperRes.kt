@@ -113,7 +113,7 @@ object RawSuperRes {
         gl.u3f(p, "uNeutral", neutral[0], neutral[1], neutral[2])
         GLES30.glUniformMatrix3fv(GLES30.glGetUniformLocation(p, "uCamToXyz"), 1, true, fm, 0)
         gl.u1i(p, "uRotate", m.optInt("orientation", 90))
-        gl.u2f(p, "uSigma", 0.45f, 0.72f)
+        gl.u2f(p, "uSigma", 0.52f, 0.80f)
         gl.image(0, out, GLES30.GL_RGBA16F)
         // in strips (each a short dispatch: the GPU isn't held long enough to be reset)
         val strip = 192
