@@ -83,6 +83,12 @@ class MainActivity : ComponentActivity() {
                 }, 3000)
             }, 3000)
         }
+        // Testing from the Mac: --ez maxres true: can the full 50 MP RAW be read? (files/tests/maxres.txt)
+        if (intent.getBooleanExtra("maxres", false)) window.decorView.postDelayed({
+            lifecycleScope.launch { body.rig.pause(); kotlinx.coroutines.delay(800)
+                runCatching { app.relens.camera.MaxResProbe.run(this@MainActivity, (intent.getStringExtra("ids") ?: "0").split(",")) }
+                    .onFailure { android.util.Log.e("Relens", "maxres probe failed", it) } }
+        }, 2500)
         // Testing from the Mac: re-develop a negative with given settings into the test folder.
         //   --es redevelop R016_F07_225747 --es lens "Kor 35mm" --ef f 1.4 --ef focusm 0.3 --ef crop 1.43 --es stock "E-Chrome"
         intent.getStringExtra("redevelop")?.let { neg ->
