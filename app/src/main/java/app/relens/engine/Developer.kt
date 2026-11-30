@@ -77,6 +77,18 @@ data class DevelopJob(
     val shotAt: Long = 0L,
 )
 
+/**
+ * The camera itself, as its frames name it: the Ohi Kor S3 (1977), the S2's successor in
+ * Vintage Click's line. Make, model and serial go on every print and DNG.
+ */
+object CameraModel {
+    const val MAKE = "Ohi Kor"
+    const val MODEL = "S3"
+    const val SERIAL = "7704318"
+    const val YEAR = 1977
+    const val FULL_NAME = "$MAKE $MODEL"
+}
+
 /** The smallest long side a cropped print is developed at (it's enlarged up to 2x to get there). */
 private const val PRINT_LONG_MIN = 3456f
 private const val UPRES_PRINT_MAX = 6144f
@@ -582,7 +594,7 @@ class Developer(private val context: Context) {
                 val mask = if (job.rollEnd != app.relens.film.RollEnds.Kind.None)
                     app.relens.film.RollEnds.Mask(job.rollEnd, w, h, job.rollSeed, job.stock.blackAndWhite, job.rollEndAmount) else null
                 val tmp = FloatArray(2); val col = FloatArray(3)
-                DngWriter.write(dng, w, h, "Vintage Snap", "Vintage Snap", software(job), preview = print,
+                DngWriter.write(dng, w, h, CameraModel.MAKE, CameraModel.MODEL, software(job), preview = print, serial = CameraModel.SERIAL,
                     description = describe(job, look), exif = dngExif(job, look)) { y0, n, into ->
                     g.readFloatRows(linTex, w, y0, n, into)
                     if (mask != null) {
@@ -674,6 +686,8 @@ class Developer(private val context: Context) {
     /** The full record of the settings, plus what the development measured: the print's user comment. */
     private fun record(job: DevelopJob, look: Look): String {
         val j = runCatching { org.json.JSONObject(job.note) }.getOrElse { org.json.JSONObject() }
+        if (job.note.isNotEmpty()) j.put("camera", org.json.JSONObject().put("make", CameraModel.MAKE).put("model", CameraModel.MODEL)
+            .put("serial", CameraModel.SERIAL).put("year", CameraModel.YEAR))
         if (job.note.isNotEmpty()) j.put("developed", org.json.JSONObject()
             .put("focusM", Math.round(look.focusM * 1000.0) / 1000.0))
         // non-ASCII escaped: EXIF text is ASCII
@@ -692,8 +706,9 @@ class Developer(private val context: Context) {
             val e = ExifInterface(f)
             val l = job.lens
             val date = exifDate(job)
-            e.setAttribute(ExifInterface.TAG_MAKE, "Vintage Snap")
-            e.setAttribute(ExifInterface.TAG_MODEL, "Vintage Snap")
+            e.setAttribute(ExifInterface.TAG_MAKE, CameraModel.MAKE)
+            e.setAttribute(ExifInterface.TAG_MODEL, CameraModel.MODEL)
+            e.setAttribute(ExifInterface.TAG_BODY_SERIAL_NUMBER, CameraModel.SERIAL)
             e.setAttribute(ExifInterface.TAG_SOFTWARE, software(job))
             e.setAttribute(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL.toString())   // developed upright
             e.setAttribute(ExifInterface.TAG_DATETIME, date)
@@ -758,6 +773,7 @@ class Developer(private val context: Context) {
         t += d.shortTag(41989, Math.round(l.focalMM))                                               // FocalLengthIn35mmFilm
         t += d.rationalTag(42034, Math.round(l.focalMM * 10.0), 10, Math.round(l.focalMM * 10.0), 10,
             Math.round(l.maxAperture * 100.0), 100, Math.round(l.maxAperture * 100.0), 100)        // LensSpecification
+        t += d.asciiTag(42033, CameraModel.SERIAL)                                                  // BodySerialNumber
         t += d.asciiTag(42035, ascii(l.name.substringBefore(' ')))                                  // LensMake
         t += d.asciiTag(42036, ascii(l.name))                                                       // LensModel
         return t

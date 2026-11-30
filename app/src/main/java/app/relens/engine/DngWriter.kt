@@ -80,7 +80,7 @@ object DngWriter {
     }
 
     fun write(file: File, w: Int, h: Int, make: String, model: String, software: String, preview: Bitmap? = null,
-              description: String = "", exif: List<Tag> = emptyList(),
+              description: String = "", exif: List<Tag> = emptyList(), serial: String = "",
               rows: (y0: Int, count: Int, into: ByteBuffer) -> Unit) {
         val stripCount = (h + STRIP - 1) / STRIP
         val stripBytes = IntArray(stripCount) { minOf(STRIP, h - it * STRIP) * w * 6 }
@@ -115,6 +115,7 @@ object DngWriter {
             add(50706, BYTE, 4, byteArrayOf(1, 4, 0, 0))               // DNGVersion
             add(50707, BYTE, 4, byteArrayOf(1, 1, 0, 0))               // DNGBackwardVersion: integer LinearRaw reads from 1.1 on
             ascii(50708, if (model.startsWith(make)) model else "$make $model")   // UniqueCameraModel
+            if (serial.isNotEmpty()) ascii(50735, serial)               // CameraSerialNumber
             // ColorMatrix1: XYZ (D65) -> the data's space, linear sRGB.
             add(50721, SRATIONAL, 9, srational(3.2406f, -1.5372f, -0.4986f, -0.9689f, 1.8758f, 0.0415f, 0.0557f, -0.2040f, 1.0570f))
             add(50728, RATIONAL, 3, rational(1f, 1f, 1f))              // AsShotNeutral: already balanced
