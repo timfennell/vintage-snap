@@ -290,6 +290,45 @@ struct FocusShelf: View {
             }
             .padding(.vertical, 8).padding(.horizontal, 12).background(Palette.panel)
         }
+        CreditsCard()
+    }
+}
+
+/// Who made what the app is built from (Android 0.1.31 CREDITS card, adapted to what iOS uses:
+/// Apple's frameworks in place of ONNX Runtime and ARCore). Each entry opens its page.
+struct CreditsCard: View {
+    @Environment(\.openURL) private var openURL
+    private static let entries: [(String, String, String)] = [
+        ("Vintage Click", "GPL-3.0 · the lenses, film stocks, filters, sounds, lens and film shaders, and the icon", "https://github.com/timfennell/vintage-click"),
+        ("Depth Anything V2 Small", "Apache-2.0 · relative depth for every print and the live finder", "https://github.com/DepthAnything/Depth-Anything-V2"),
+        ("Metric3D v2 ViT-S", "BSD-2-Clause · the depth's scale in metres", "https://github.com/YvanYin/Metric3D"),
+        ("Real-ESRGAN", "BSD-3-Clause · realesr-general-x4v3, the ML upres enlarger", "https://github.com/xinntao/Real-ESRGAN"),
+        ("Core ML, ARKit, Metal", "Apple's frameworks, part of iOS · run the models, track parallax capture (and its LiDAR depth), draw the finder", "https://developer.apple.com/documentation"),
+        ("Jost", "SIL Open Font License · by indestructible type*, in place of Futura", "https://github.com/indestructible-type/Jost"),
+    ]
+    private static let source = "https://github.com/timfennell/vintage-snap"
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("CREDITS").font(.custom("Jost", size: 13).weight(.bold)).kerning(1).foregroundColor(Palette.cream)
+            Text("Vintage Snap \(ShotRecord.appVersion) · an \(CameraModel.ohiKorS3.fullName) · free software under GPL-3.0. Lens, film and camera makers' names are fictional.")
+                .font(.custom("Jost", size: 11)).foregroundColor(Palette.dim).fixedSize(horizontal: false, vertical: true)
+            ForEach(Self.entries, id: \.0) { name, what, url in
+                Button { if let u = URL(string: url) { openURL(u) } } label: {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(name).font(.custom("Jost", size: 13).weight(.semibold)).foregroundColor(Palette.amber)
+                        Text(what).font(.custom("Jost", size: 11)).foregroundColor(Palette.dim).fixedSize(horizontal: false, vertical: true)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 4).contentShape(Rectangle())
+                }.buttonStyle(.plain)
+            }
+            Button { if let u = URL(string: Self.source) { openURL(u) } } label: {
+                Text("Source code: github.com/timfennell/vintage-snap").font(.custom("Jost", size: 11)).foregroundColor(Palette.amber)
+                    .padding(.vertical, 6).contentShape(Rectangle())
+            }.buttonStyle(.plain)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12).background(RoundedRectangle(cornerRadius: 6).fill(Palette.panel))
     }
 }
 

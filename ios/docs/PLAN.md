@@ -291,6 +291,9 @@ assertion mid-prediction.
 
 ## Release gate (Tim, 2026-11-22)
 
+Out of beta (Tim, 2026-11-29): only then does `README.md` get screenshots and a full feature list
+to match the Android README (2c826a4); until then it stays a build-and-install guide.
+
 No iOS release until the interface matches Android's. Gaps found against Android 0.1.14:
 1. ~~Parallax (ParallaxSwitch, ParallaxFinder; ARKit side frames).~~ (done; the capture to check on the phone)
 2. ~~The rangefinder sweep after each shot (focus at a few textured points: scale samples).~~ (done; calibrated cameras)
