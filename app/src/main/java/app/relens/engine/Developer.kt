@@ -579,7 +579,7 @@ class Developer(private val context: Context) {
                 val mask = if (job.rollEnd != app.relens.film.RollEnds.Kind.None)
                     app.relens.film.RollEnds.Mask(job.rollEnd, w, h, job.rollSeed, job.stock.blackAndWhite, job.rollEndAmount) else null
                 val tmp = FloatArray(2); val col = FloatArray(3)
-                DngWriter.write(dng, w, h, "Vintage Snap", job.lens.name, "Vintage Snap (${job.stock.name})") { y0, n, into ->
+                DngWriter.write(dng, w, h, "Vintage Snap", job.lens.name, "Vintage Snap (${job.stock.name})", preview = print) { y0, n, into ->
                     g.readFloatRows(linTex, w, y0, n, into)
                     if (mask != null) {
                         val fb = into.asFloatBuffer()

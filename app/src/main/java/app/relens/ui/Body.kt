@@ -53,7 +53,18 @@ class DarkroomEntry(val frame: Int, val label: String, var roll: Int = 0, val st
     var devSet: Float = 40f
     /** When the frame was developed (the light table lays its days out by it). */
     var taken: Long = System.currentTimeMillis()
-    var preview by mutableStateOf<Bitmap?>(null)
+    /** The picture held in hand while it develops (and after, this session); prints read back from the gallery have none. */
+    private var own by mutableStateOf<Bitmap?>(null)
+    /** Its picture, small: the one in hand, else the cached thumbnail (loaded when first asked for). */
+    var preview: Bitmap?
+        get() = own ?: Thumbs.get(uri, Thumbs.SMALL)
+        set(v) { own = v }
+    /** Its picture at a level of detail ([Thumbs.SMALL] / MEDIUM / LARGE): the cache's when it has one that fine. */
+    fun thumb(level: Int): Bitmap? {
+        val o = own
+        if (o != null && (level == Thumbs.SMALL || uri == null)) return o
+        return Thumbs.get(uri, level) ?: o
+    }
     var status by mutableStateOf("developing…")
     var done by mutableStateOf(false)
 }
@@ -591,7 +602,7 @@ class Body(app: Application) : AndroidViewModel(app) {
      * the table too. Roll and frame come from the note in each print's EXIF; older prints fall
      * back on the sidecar or negative the app kept for them then. Small previews, off the main thread.
      */
-    fun refreshLightTable(recent: Int = 48) {
+    fun refreshLightTable(recent: Int = Int.MAX_VALUE) {
         if (refreshing) { pendingRecent = maxOf(pendingRecent, recent); return }       // run it after the one under way
         refreshing = true
         loadLightTable(recent).invokeOnCompletion {
@@ -600,66 +611,101 @@ class Body(app: Application) : AndroidViewModel(app) {
             if (next > 0) viewModelScope.launch { refreshLightTable(next) }
         }
     }
+    override fun onCleared() {
+        runCatching { getApplication<Application>().contentResolver.unregisterContentObserver(galleryWatch) }
+        super.onCleared()
+    }
+    private val galleryWatch = object : android.database.ContentObserver(android.os.Handler(android.os.Looper.getMainLooper())) {
+        // not while a frame develops (its print lands in the folder before the frame knows its place there)
+        private val again: Runnable = Runnable { if (darkroom.any { !it.done && !it.status.startsWith("failed") }) handler.postDelayed(again, 2000) else refreshLightTable() }
+        override fun onChange(selfChange: Boolean) {
+            // a burst of changes (a print and its DNG) read once, a moment after
+            handler.removeCallbacks(again); handler.postDelayed(again, 800)
+        }
+        val handler = android.os.Handler(android.os.Looper.getMainLooper())
+    }
     @Volatile private var pendingRecent = 0
     @Volatile private var refreshing = false
     private fun loadLightTable(recent: Int) = viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
         val app = getApplication<Application>()
+        Thumbs.init(app)
         val cr = app.contentResolver
         val ms = android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI
-        class G(val uri: android.net.Uri, val name: String, val added: Long)
+        class G(val uri: android.net.Uri, val id: Long, val name: String, val added: Long, val modified: Long)
         val gallery = ArrayList<G>()
-        runCatching {
+        val queried = runCatching {
             cr.query(ms, arrayOf(android.provider.MediaStore.Images.Media._ID, android.provider.MediaStore.Images.Media.DISPLAY_NAME,
-                    android.provider.MediaStore.Images.Media.DATE_ADDED),
+                    android.provider.MediaStore.Images.Media.DATE_ADDED, android.provider.MediaStore.Images.Media.DATE_MODIFIED),
                 "${android.provider.MediaStore.Images.Media.RELATIVE_PATH} LIKE ? AND ${android.provider.MediaStore.Images.Media.DISPLAY_NAME} LIKE ?",
                 arrayOf("Pictures/Vintage Snap%", "VINTAGESNAP_%"), null)?.use { c ->
-                while (c.moveToNext()) gallery += G(android.content.ContentUris.withAppendedId(ms, c.getLong(0)), c.getString(1), c.getLong(2))
-            }
-        }.onFailure { Trace.w("gallery query failed", it) }
+                while (c.moveToNext()) gallery += G(android.content.ContentUris.withAppendedId(ms, c.getLong(0)), c.getLong(0),
+                    c.getString(1), c.getLong(2), c.getLong(3))
+            } != null
+        }.onFailure { Trace.w("gallery query failed", it) }.getOrDefault(false)
         val dngs = gallery.filter { it.name.endsWith(".dng") && !it.name.endsWith("_RAW.dng") }.associateBy { it.name.removeSuffix(".dng") }
         val inGallery = gallery.filter { it.name.endsWith(".jpg") }
         val galleryUris = inGallery.map { it.uri }.toSet()
         val printsDir = app.getExternalFilesDir("prints")
-        val negs = app.getExternalFilesDir("negatives")?.listFiles { f -> f.name.matches(Regex("R\\d+_F\\d+_\\d+\\.jpg")) }?.toList() ?: emptyList()
+        val negs by lazy { app.getExternalFilesDir("negatives")?.listFiles { f -> f.name.matches(Regex("R\\d+_F\\d+_\\d+\\.jpg")) }?.toList() ?: emptyList() }
 
-        class Src(val name: String, val time: Long, val uri: android.net.Uri?, val file: File?)
+        // What each print is (its roll, frame, film...), read from its EXIF once and kept in the
+        // index, so opening the table later reads no print at all: just the gallery's list.
+        val index = loadIndex()
+        var indexChanged = false
+        if (queried) {
+            val ids = inGallery.map { it.id }.toSet()
+            if (index.keys.retainAll { it in ids }) indexChanged = true      // deleted from the folder
+            Thumbs.prune(ids)                                               // ...and their thumbnails released
+        }
+
         val shown = darkroom.toList().mapNotNull { it.uri }.toSet()
-        val sources = inGallery.map { Src(it.name.removeSuffix(".jpg"), it.added * 1000, it.uri, null) }
-            .sortedBy { it.time }.takeLast(recent).filter { it.uri !in shown }      // only what isn't on the table yet
+        val sources = inGallery.sortedBy { it.added }.takeLast(recent).filter { it.uri !in shown }      // only what isn't on the table yet
 
         fun note(j: org.json.JSONObject) = DarkroomEntry(j.getInt("frame"), j.optString("label"), j.getInt("roll"), j.optString("stock"), j.optBoolean("bw"))
             .also { if (j.has("push")) it.push = j.optInt("push") }
-        val loaded = ArrayList<DarkroomEntry>()
-        for (src in sources) runCatching {
-            fun open() = src.uri?.let { cr.openInputStream(it) } ?: src.file!!.inputStream()
-            val exif = open().use { androidx.exifinterface.media.ExifInterface(it) }
+        /** The print's note, from its EXIF (or a sidecar, or pieced together for older prints); null to leave it off the table. */
+        fun readNote(src: G): org.json.JSONObject? {
+            val name = src.name.removeSuffix(".jpg")
+            val exif = cr.openInputStream(src.uri)!!.use { androidx.exifinterface.media.ExifInterface(it) }
             val comment = exif.getAttribute(androidx.exifinterface.media.ExifInterface.TAG_USER_COMMENT)
             val json = comment?.let { c -> val a = c.indexOf('{'); val b = c.lastIndexOf('}'); if (a >= 0 && b > a) c.substring(a, b + 1) else null }
-            val side = printsDir?.let { File(it, src.name + ".json") }
-            val e: DarkroomEntry = when {
-                json != null -> note(org.json.JSONObject(json))
-                side != null && side.exists() -> note(org.json.JSONObject(side.readText()))
+            val side = printsDir?.let { File(it, "$name.json") }
+            return when {
+                json != null -> org.json.JSONObject(json)
+                side != null && side.exists() -> org.json.JSONObject(side.readText())
                 else -> {
-                    val frame = src.name.substringAfterLast("_").toIntOrNull() ?: return@runCatching
-                    if (frame == 0) return@runCatching                         // a test development
+                    val frame = name.substringAfterLast("_").toIntOrNull() ?: return null
+                    if (frame == 0) return null                                 // a test development
+                    val time = src.added * 1000
                     val desc = exif.getAttribute(androidx.exifinterface.media.ExifInterface.TAG_IMAGE_DESCRIPTION) ?: ""
-                    val neg = negs.filter { it.name.contains("_F%02d_".format(frame)) && it.lastModified() <= src.time + 1000 }
-                        .maxByOrNull { it.lastModified() }?.takeIf { src.time - it.lastModified() < 10 * 60_000 }
+                    val neg = negs.filter { it.name.contains("_F%02d_".format(frame)) && it.lastModified() <= time + 1000 }
+                        .maxByOrNull { it.lastModified() }?.takeIf { time - it.lastModified() < 10 * 60_000 }
                     val roll = neg?.let { it.name.substring(1, it.name.indexOf('_')).toInt() } ?: 0
                     val stockName = desc.substringAfterLast(" on ", "").substringBefore(" (").trim()
                     val stock = filmStocks.firstOrNull { it.name == stockName }
-                    DarkroomEntry(frame, (if (roll > 0) "Roll $roll · " else "") + "frame $frame · $desc", roll, stockName, stock?.blackAndWhite ?: false)
+                    org.json.JSONObject().put("frame", frame).put("roll", roll).put("stock", stockName).put("bw", stock?.blackAndWhite ?: false)
+                        .put("label", (if (roll > 0) "Roll $roll · " else "") + "frame $frame · $desc")
                 }
             }
-            val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            open().use { android.graphics.BitmapFactory.decodeStream(it, null, bounds) }
-            var ss = 1; while (maxOf(bounds.outWidth, bounds.outHeight) / (ss * 2) >= 1440) ss *= 2
-            e.preview = open().use { android.graphics.BitmapFactory.decodeStream(it, null, android.graphics.BitmapFactory.Options().apply { inSampleSize = ss }) }
+        }
+        val loaded = ArrayList<DarkroomEntry>()
+        var read = 0
+        for (src in sources) runCatching {
+            val kept = index[src.id]?.takeIf { it.optLong("mod") == src.modified }
+            val j = if (kept != null) kept else {
+                read++
+                val n = readNote(src)
+                index[src.id] = (n ?: org.json.JSONObject().put("skip", true)).put("mod", src.modified); indexChanged = true
+                n
+            }
+            if (j == null || j.optBoolean("skip")) return@runCatching
+            val e = note(j)
             e.status = "saved"; e.done = true
-            e.uri = src.uri; e.file = src.file; e.dngUri = dngs[src.name]?.uri; e.taken = src.time
+            e.uri = src.uri; e.dngUri = dngs[src.name.removeSuffix(".jpg")]?.uri; e.taken = src.added * 1000
             e.marked = isMarked(e.roll, e.frame)
             loaded += e
         }.onFailure { Trace.w("light table: ${src.name} not loaded", it) }
+        if (indexChanged) saveIndex(index)
         // Prints from before their roll was noted in them: rolls pieced back together from the
         // order they were made in (a new roll where the stock changes or the count starts over).
         run {
@@ -671,17 +717,42 @@ class Body(app: Application) : AndroidViewModel(app) {
         }
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
             // gone from the folder: off the table (frames still developing, or kept in the app, stay)
-            val gone = darkroom.filter { it.uri != null && it.uri !in galleryUris }
-            darkroom.removeAll(gone)
-            // newest first, as the session adds them
+            if (queried) {
+                val gone = darkroom.filter { it.uri != null && it.uri !in galleryUris }
+                darkroom.removeAll(gone)
+            }
+            // newest first, as the session adds them; all in one go, so the table settles once
             val have = darkroom.mapNotNull { it.uri }.toSet()
-            for (e in loaded.filter { it.uri !in have }.sortedByDescending { it.uri?.lastPathSegment?.toLongOrNull() ?: 0L }) {
-                val at = darkroom.indexOfFirst { d -> (d.uri?.lastPathSegment?.toLongOrNull() ?: Long.MAX_VALUE) < (e.uri?.lastPathSegment?.toLongOrNull() ?: 0L) }
-                if (at < 0) darkroom.add(e) else darkroom.add(at, e)
+            val add = loaded.filter { it.uri !in have }
+            if (add.isNotEmpty()) {
+                val list = darkroom.toMutableList()
+                fun idOf(d: DarkroomEntry) = d.uri?.lastPathSegment?.toLongOrNull()
+                for (e in add.sortedByDescending { idOf(it) ?: 0L }) {
+                    val at = list.indexOfFirst { d -> (idOf(d) ?: Long.MAX_VALUE) < (idOf(e) ?: 0L) }
+                    if (at < 0) list.add(e) else list.add(at, e)
+                }
+                darkroom.clear(); darkroom.addAll(list)
             }
         }
-        Trace.i("light table: ${loaded.size} added, ${inGallery.size} prints in the gallery")
+        Trace.i("light table: ${loaded.size} added (${read} read from their files), ${inGallery.size} prints in the gallery")
     }
+
+    /** The light table's index: each print's note by MediaStore id, with the date it was last changed. */
+    private fun indexFile() = File(getApplication<Application>().filesDir, "lighttable.json")
+    private fun loadIndex(): HashMap<Long, org.json.JSONObject> {
+        val m = HashMap<Long, org.json.JSONObject>()
+        runCatching {
+            val f = indexFile(); if (!f.exists()) return m
+            val j = org.json.JSONObject(f.readText())
+            for (k in j.keys()) k.toLongOrNull()?.let { m[it] = j.getJSONObject(k) }
+        }.onFailure { Trace.w("light table index unreadable", it) }
+        return m
+    }
+    private fun saveIndex(m: Map<Long, org.json.JSONObject>) = runCatching {
+        val j = org.json.JSONObject(); for ((k, v) in m) j.put(k.toString(), v)
+        val f = indexFile(); val tmp = File(f.parentFile, f.name + ".part")
+        tmp.writeText(j.toString()); tmp.renameTo(f)
+    }.onFailure { Trace.w("light table index not saved", it) }
 
     /** Everything the app kept of a frame to develop it (the negative, its RAW, the light map, the parallax views). */
     private fun clearNegative(name: String) {
@@ -697,7 +768,13 @@ class Body(app: Application) : AndroidViewModel(app) {
     }
 
     init {
-        refreshLightTable(recent = 1)   // the camera's corner needs the newest; the table loads the rest when opened
+        Thumbs.init(app)
+        // the whole table at once: only the gallery's list and the index are read (thumbnails come when drawn)
+        refreshLightTable()
+        // a print deleted from the folder (or added) while the app is open: the table follows
+        runCatching {
+            app.contentResolver.registerContentObserver(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, true, galleryWatch)
+        }
         // The first focus learning (2026-11-20) paired a stale lock reading with each shot:
         // forget its pairs and put camera 0 back where Tim's collimation left it.
         if (!prefs.getBoolean("aflearn_v2", false)) {
@@ -978,6 +1055,7 @@ class Body(app: Application) : AndroidViewModel(app) {
                 prefs.edit().putFloat(dk, est).apply()
                 if (p.uri != null) {
                     entry.uri = p.uri; entry.dngUri = p.dngUri
+                    Thumbs.seed(p.uri, p.preview)          // its thumbnails, made from the preview in hand
                     // the camera's own RAW too, if asked for; then the app keeps nothing of this frame
                     if (rawOut) exp.dng?.takeIf { it.exists() }?.let { raw ->
                         runCatching { developer.publish(raw, p.file.nameWithoutExtension + "_RAW.dng", "image/x-adobe-dng") }

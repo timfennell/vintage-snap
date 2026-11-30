@@ -262,7 +262,7 @@ fun DarkroomScreen(body: Body, onBack: () -> Unit, openBench: () -> Unit) {
         LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             itemsIndexed(body.darkroom) { _, e ->
                 Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).background(Palette.panel).padding(8.dp)) {
-                    val bmp = e.preview
+                    val bmp = e.thumb(Thumbs.MEDIUM)
                     if (bmp != null) {
                         Image(bmp.asImageBitmap(), null, contentScale = ContentScale.Fit,
                             modifier = Modifier.fillMaxWidth().aspectRatio(bmp.width / bmp.height.toFloat()))

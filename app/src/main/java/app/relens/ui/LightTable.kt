@@ -115,19 +115,38 @@ fun LightTableScreen(body: Body, onBack: () -> Unit, openBench: () -> Unit, init
             // each day starts a new row of strips under its date, written on the glass
             val dayLabel = 14f
             val stripRects = ArrayList<Rect>(); val labelAt = ArrayList<Offset>()
-            // Masonry: each strip goes down the column that's shortest so far, so short strips
-            // (a frame or two of a roll) pack together with barely a gap; a day starts below
-            // the longest column of the one before.
+            // Each day its own block, side by side along the table, oldest at the left: within a
+            // day, masonry (each strip goes down the column that's shortest so far, so short
+            // strips pack together with barely a gap), as many columns as keep the day about as
+            // tall as it is wide, up to the four a screen holds.
+            val dens = androidx.compose.ui.platform.LocalDensity.current
             run {
-                val colY = FloatArray(cols); var lastDay = -1
-                for ((i, st) in strips.withIndex()) {
-                    if (stripDay[i] != lastDay) {
-                        val y = if (lastDay >= 0) colY.max() + 6f * mm else top
-                        labelAt += Offset(4f * mm, y); colY.fill(y + dayLabel * mm); lastDay = stripDay[i]
+                var x = 4f * mm
+                var i = 0
+                while (i < strips.size) {
+                    val day = stripDay[i]
+                    var j = i; while (j < strips.size && stripDay[j] == day) j++
+                    val dayStrips = (i until j)
+                    val frames = dayStrips.sumOf { strips[it].size }
+                    // columns: wide enough that the day isn't a tall thin stack (a strip of six is ~2.2x as tall as wide... with its gap)
+                    val dc = kotlin.math.ceil(kotlin.math.sqrt(frames * 38f / 39f / 1.3f)).toInt().coerceIn(1, cols).coerceAtMost(dayStrips.count())
+                    labelAt += Offset(x, top)
+                    val colY = FloatArray(dc) { top + dayLabel * mm }
+                    for (k in dayStrips) {
+                        val st = strips[k]
+                        var c = 0; for (q in 1 until dc) if (colY[q] < colY[c] - 0.5f) c = q
+                        // laid down by hand: a little off its column, the gap above it never quite the same
+                        val hand = Random(st.first().roll * 1009 + st.first().frame * 31 + 7)
+                        val jx = (hand.nextFloat() - 0.5f) * 2.4f * mm
+                        val gap = (1.2f + hand.nextFloat() * hand.nextFloat() * 4.5f) * mm
+                        stripRects += Rect(Offset(x + c * 39f * mm + jx, colY[c] + gap - 1.5f * mm), Size(35f * mm, stripLen(st.size) * mm))
+                        colY[c] += stripLen(st.size) * mm + gap
                     }
-                    var c = 0; for (k in 1 until cols) if (colY[k] < colY[c] - 0.5f) c = k
-                    stripRects += Rect(Offset((4f + c * 39f) * mm, colY[c]), Size(35f * mm, stripLen(st.size) * mm))
-                    colY[c] += (stripLen(st.size) + 3f) * mm
+                    // the next day to the right, past this one's columns (and its date written above them)
+                    val labelW = measurer.measure(dayNames[day].uppercase(), with(dens) { TextStyle(fontSize = (4.2f * mm).toSp(), fontFamily = Futuraish,
+                        fontWeight = FontWeight.Bold, letterSpacing = (0.8f * mm).toSp()) }).size.width.toFloat()
+                    x += maxOf(dc * 39f * mm, labelW + 4f * mm) + 10f * mm
+                    i = j
                 }
             }
             fun stripRect(i: Int, @Suppress("UNUSED_PARAMETER") n: Int) = stripRects[i]
@@ -169,7 +188,7 @@ fun LightTableScreen(body: Body, onBack: () -> Unit, openBench: () -> Unit, init
                             val q = toSheet(p)
                             for ((i, st) in strips.withIndex()) {
                                 val r = stripRect(i, st.size)
-                                for ((j, e) in st.withIndex()) if (e.preview != null && frameRect(r, j).contains(q)) { viewing = e; return@detectTapGestures }
+                                for ((j, e) in st.withIndex()) if (e.done && frameRect(r, j).contains(q)) { viewing = e; return@detectTapGestures }
                             }
                         },
                         onLongPress = { p ->
@@ -195,6 +214,7 @@ fun LightTableScreen(body: Body, onBack: () -> Unit, openBench: () -> Unit, init
                     }
                     for ((i, st) in strips.withIndex()) {
                         val r = stripRect(i, st.size)
+                        if (!r.inflate(6f * mm).overlaps(view)) continue      // off the screen: not drawn, its thumbnails not asked for
                         drawStrip(r, mm, st, i, frameRect = { j -> frameRect(r, j) }, measurer = measurer, nowMs = nowMs, zoom = scale)
                     }
                 }
@@ -262,7 +282,7 @@ private fun PrintView(e: DarkroomEntry, onClose: () -> Unit) {
             open()?.use { android.graphics.BitmapFactory.decodeStream(it, null, android.graphics.BitmapFactory.Options().apply { inSampleSize = ss }) }
         }.getOrNull() }
     }
-    val shown = big ?: e.preview
+    val shown = big ?: e.thumb(Thumbs.MEDIUM)
     var sharing by remember { mutableStateOf(false) }
     Box(Modifier.fillMaxSize().background(Color(0xF2050505))
         .pointerInput(e) { detectTapGestures(onTap = { if (sharing) sharing = false else onClose() }, onLongPress = { sharing = true }) },
@@ -361,10 +381,10 @@ private fun DrawScope.glassDust(view: Rect, px: Float) {
 /** One strip of film on the glass: punched base, rebate printing, the frames, dust, keepers. */
 private fun DrawScope.drawStrip(r: Rect, mm: Float, frames: List<DarkroomEntry>, index: Int, frameRect: (Int) -> Rect,
                                 measurer: androidx.compose.ui.text.TextMeasurer, nowMs: Long, zoom: Float = 1f) {
-    val rng = Random(index * 131 + (frames.firstOrNull()?.roll ?: 0) * 17 + 5)
+    val rng = Random((frames.firstOrNull()?.frame ?: index) * 131 + (frames.firstOrNull()?.roll ?: 0) * 17 + 5)
     val first = frames.first()
     // laid down by hand: never quite square
-    rotate(degrees = (rng.nextFloat() - 0.5f) * 0.7f, pivot = r.center) {
+    rotate(degrees = (rng.nextFloat() - 0.5f) * 1.6f, pivot = r.center) {
         // the base, punched: the light shows through the sprocket holes
         val film = Path().apply {
             fillType = androidx.compose.ui.graphics.PathFillType.EvenOdd
@@ -402,8 +422,10 @@ private fun DrawScope.drawStrip(r: Rect, mm: Float, frames: List<DarkroomEntry>,
         // the frames
         for ((j, e) in frames.withIndex()) {
             val fr = frameRect(j)
-            val bmp = e.preview
+            // the level of detail its size on the screen calls for (the cache sends a coarser one meanwhile)
+            val bmp = e.thumb(Thumbs.levelFor(fr.height * zoom))
             if (bmp == null) {
+                if (e.done) { drawRect(Color(0xFF1A1714), fr.topLeft, fr.size); continue }   // its thumbnail on its way
                 if (e.status.startsWith("failed")) {
                     val t = measurer.measure("failed", TextStyle(color = Color(0x99FFE6C7), fontSize = (2.0f * mm).toSp(), fontFamily = Futuraish))
                     drawText(t, topLeft = Offset(fr.center.x - t.size.width / 2f, fr.center.y - t.size.height / 2f))
