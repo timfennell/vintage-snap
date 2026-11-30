@@ -44,6 +44,9 @@ GPL-3.0, like Vintage Click.
   magnification (internal-focus lenses widen instead), as in Vintage Click.
 - **Autofocus or manual**: tap the finder to focus there, or turn the ring.
   A rangefinder sweep measures a few points of the frame while you hold steady.
+- **Focus calibration**: a one-time, three-step calibration per phone camera
+  with a tape measure, so the distances the phone reports are real ones (see
+  [Focus calibration](#focus-calibration)).
 - **Rolls of film**: load a roll and it rewinds the last one; the frame
   counter runs down, and a roll sometimes gives a bonus frame or a half frame
   before the crank stops. Shoot while the film is still loading and the first
@@ -121,6 +124,64 @@ GPL-3.0, like Vintage Click.
   levels of detail, only the frames on screen are loaded, and the table
   opens from an index without reading the prints again. Delete a print from
   the folder and it leaves the table, its thumbnails with it.
+
+## Focus calibration
+
+### Why it's needed
+
+Vintage Snap re-renders every picture through a simulated lens, and that lens
+needs to know how far away things really are. The phone's own focus distance
+is one of the main clues. It does three jobs:
+
+- it puts the **depth map in metres**: the depth model only knows what's
+  nearer and farther, and the distance the lens focused at sets the scale, so
+  the bokeh grows and falls off as it would on the real lens;
+- it drives the **distance readout and the split prism** in the finder, which
+  should agree with where the phone actually focused;
+- it lets the **focus ring** focus where its scale says.
+
+Android phones report that distance in dioptres (1 / metres), but most
+cameras mark it as *uncalibrated*: a number that rises and falls with focus but
+isn't in real units. Each camera module is off in its own way, by an offset
+(where it reads at infinity) and a scale (how fast the reading changes). The
+calibration finds both for each of the phone's cameras, so the reading becomes:
+
+`reading = offset + scale × true dioptres`
+
+A camera that the phone reports as calibrated already needs nothing; the
+Focus shelf says so.
+
+### How to do it
+
+Open the camera bag, go to the **Focus** shelf, and press **CALIBRATE** next
+to a camera. Each camera that can focus is listed and done once (a
+fixed-focus ultra-wide needs nothing). You need a tape measure and two things with clear
+edges to aim at. The app mounts a lens that shoots on that camera and takes
+you through three steps under the finder:
+
+1. **Infinity.** The app measures where the lens rests when focused at
+   infinity, by itself. This becomes the offset.
+2. **A near target**, about 1 m away for the main camera (1.5 m for the tele,
+   15 cm for a macro camera). Measure the distance from the phone with the
+   tape, tap the target in the finder so the lens focuses on it, type the
+   distance in metres, and press **SET**.
+3. **A far target**, about 3 m (5 m for the tele, 40 cm for macro), the same
+   way. It has to be clearly farther than the first.
+
+The app fits the scale through the infinity reading and the two targets, and
+checks that they agree. If they don't (a tap that focused on the wrong thing,
+say), it asks you to do the targets again. Press **DONE** and it goes back to
+the lens you had on.
+
+### It keeps learning
+
+After that, every autofocus shot refines the calibration: the lens's reading
+at the focus point is paired with the distance measured there, by ARCore on a
+parallax shot (counted fully) or by Metric3D on any other (counted as a third,
+since it's rougher). The last 24 pairs per camera are fitted again, newer ones
+weighted more and stray ones left out, while your hand-measured targets always
+count fully. Redo the calibration if the distance readout ever disagrees with
+the tape.
 
 ## Install
 
