@@ -18,8 +18,8 @@ android {
         applicationId = "app.vintagesnap"
         minSdk = 29          // Android 10: GLES 3.1 compute, Camera2 RAW everywhere
         targetSdk = 36
-        versionCode = 27
-        versionName = "0.1.26"
+        versionCode = 28
+        versionName = "0.1.27"
         ndk { abiFilters += listOf("arm64-v8a") }
         buildConfigField("boolean", "QNN", qnn.toString())
     }
