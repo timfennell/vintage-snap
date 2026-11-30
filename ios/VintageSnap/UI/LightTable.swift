@@ -20,6 +20,7 @@ struct LightTable: View {
     @State private var lastNewest: String?
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.displayScale) private var displayScale
+    @ObservedObject private var thumbs = ThumbTick.shared
 
     #if targetEnvironment(macCatalyst)
     private static let emptyText = "Nothing developed yet."
@@ -29,28 +30,47 @@ struct LightTable: View {
 
     private struct Layout {
         let mm: CGFloat, top: CGFloat
-        /// Each strip's place, and each day's label: a day starts a new row of strips under its
-        /// date, written on the glass (Android 0.1.9).
+        /// Each strip's place, and each day's label: a day is a block of strips under its date,
+        /// written on the glass (Android 0.1.9, a6200cb).
         var rects: [CGRect] = []
         var labels: [(at: CGPoint, text: String)] = []
         init(mm: CGFloat, top: CGFloat, strips: [Strip]) {
             self.mm = mm; self.top = top
-            // Masonry (Android 0.1.21): four columns, each strip down the shortest so far, so short
-            // strips don't leave gaps; a new day starts under the longest, with its label
+            // Each day its own block, side by side along the table, oldest at the left (Android
+            // a6200cb): within a day, masonry (each strip down the column that's shortest so far,
+            // so short strips pack together), as many columns as keep the day about as tall as it
+            // is wide, up to the four a screen holds.
             let cols = 4, dayLabel: CGFloat = 14
-            var colY = [CGFloat](repeating: top, count: cols)
-            var lastDay: String?
-            for st in strips {
-                if st.day != lastDay {
-                    let y = lastDay != nil ? colY.max()! + 6 * mm : top
-                    labels.append((CGPoint(x: 4 * mm, y: y), st.dayName))
-                    colY = [CGFloat](repeating: y + dayLabel * mm, count: cols); lastDay = st.day
+            let labelFont: UIFont = {
+                let f = UIFont(name: "Jost", size: 4.2 * mm) ?? .systemFont(ofSize: 4.2 * mm)
+                return f.fontDescriptor.withSymbolicTraits(.traitBold).map { UIFont(descriptor: $0, size: 4.2 * mm) } ?? f
+            }()
+            var x = 4 * mm, i = 0
+            while i < strips.count {
+                let day = strips[i].day
+                var j = i
+                while j < strips.count && strips[j].day == day { j += 1 }
+                let frames = strips[i..<j].reduce(0) { $0 + $1.frames.count }
+                // columns: wide enough that the day isn't a tall thin stack
+                let dc = min(min(max(Int(ceil(sqrt(Double(frames) * 38 / 39 / 1.3))), 1), cols), j - i)
+                labels.append((CGPoint(x: x, y: top), strips[i].dayName))
+                var colY = [CGFloat](repeating: top + dayLabel * mm, count: dc)
+                for st in strips[i..<j] {
+                    var c = 0
+                    for k in 1..<max(dc, 1) where colY[k] < colY[c] - 0.5 { c = k }
+                    // laid down by hand: a little off its column, the gap above it never quite the same
+                    let f0 = st.frames[0]
+                    var hand = SeededRNG(seed: UInt64(bitPattern: Int64(f0.roll * 1009 + f0.frame * 31 + 7)))
+                    let jx = (hand.f() - 0.5) * 2.4 * mm
+                    let gap = (1.2 + hand.f() * hand.f() * 4.5) * mm
+                    let len = (CGFloat(st.frames.count) * 38 + 4) * mm
+                    rects.append(CGRect(x: x + CGFloat(c) * 39 * mm + jx, y: colY[c] + gap - 1.5 * mm, width: 35 * mm, height: len))
+                    colY[c] += len + gap
                 }
-                var c = 0
-                for k in 1..<cols where colY[k] < colY[c] - 0.5 { c = k }
-                let len = (CGFloat(st.frames.count) * 38 + 4) * mm
-                rects.append(CGRect(x: (4 + CGFloat(c) * 39) * mm, y: colY[c], width: 35 * mm, height: len))
-                colY[c] += len + 3 * mm
+                // the next day to the right, past this one's columns (and its date written above them)
+                let labelW = (strips[i].dayName.uppercased() as NSString).size(withAttributes: [.font: labelFont, .kern: 0.8 * mm]).width
+                x += max(CGFloat(dc) * 39 * mm, labelW + 4 * mm) + 10 * mm
+                i = j
             }
         }
         func strip(_ i: Int, _ n: Int) -> CGRect { rects[i] }
@@ -83,6 +103,7 @@ struct LightTable: View {
         GeometryReader { geo in
             let st = strips
             let layout = Layout(mm: geo.size.width / (4 * 35 + 5 * 4), top: 90, strips: st)
+            let thumbsIn = thumbs.version                     // drawn again as thumbnails arrive
             ZStack(alignment: .top) {
                 TimelineView(.animation(paused: !model.busy)) { tl in
                 Canvas { ctx, size in
@@ -98,7 +119,12 @@ struct LightTable: View {
                         g.draw(Text(l.text.uppercased()).font(.custom("Jost", size: 4.2 * layout.mm).weight(.bold)).kerning(0.8 * layout.mm)
                                 .foregroundColor(Color(hex: 0x2E2A26, alpha: 0.8)), at: .zero, anchor: .leading)
                     }
-                    for (i, s) in st.enumerated() { drawStrip(&ctx, layout, s.frames, i, now: tl.date) }
+                    _ = thumbsIn
+                    for (i, s) in st.enumerated() {
+                        // off the screen: not drawn, its thumbnails not asked for
+                        if !layout.strip(i, s.frames.count).insetBy(dx: -6 * layout.mm, dy: -6 * layout.mm).intersects(view) { continue }
+                        drawStrip(&ctx, layout, s.frames, i, now: tl.date)
+                    }
                     if st.isEmpty {
                         ctx.draw(Text(Self.emptyText).font(.custom("Jost", size: 14)).foregroundColor(Color(hex: 0x55524C)),
                                  at: CGPoint(x: size.width / 2, y: size.height * 0.4))
@@ -272,10 +298,10 @@ struct LightTable: View {
     /// One strip of film on the glass: punched base, rebate printing, the frames, dust, keepers.
     private func drawStrip(_ ctx: inout GraphicsContext, _ l: Layout, _ frames: [PrintEntry], _ index: Int, now: Date) {
         let r = l.strip(index, frames.count), mm = l.mm
-        var rng = SeededRNG(seed: UInt64(index * 131 + (frames.first?.roll ?? 0) * 17 + 5))
+        var rng = SeededRNG(seed: UInt64(bitPattern: Int64((frames.first?.frame ?? index) * 131 + (frames.first?.roll ?? 0) * 17 + 5)))
         var c = ctx
         // laid down by hand: never quite square
-        c.translateBy(x: r.midX, y: r.midY); c.rotate(by: .degrees(Double((rng.f() - 0.5) * 0.7))); c.translateBy(x: -r.midX, y: -r.midY)
+        c.translateBy(x: r.midX, y: r.midY); c.rotate(by: .degrees(Double((rng.f() - 0.5) * 1.6))); c.translateBy(x: -r.midX, y: -r.midY)
         // the base, punched: the light shows through the sprocket holes
         var film = Path(r)
         var y = r.minY + 1.2 * mm
@@ -315,13 +341,18 @@ struct LightTable: View {
                                    pixelsPerPoint: displayScale * scale)    // sharp under the loupe
                 continue
             }
+            // the level of detail its size on the screen calls for (the cache sends a coarser one meanwhile)
+            guard let img = e.thumb(ThumbLevel.forPixels(fr.height * scale * displayScale)) else {
+                c.fill(Path(fr), with: .color(Color(hex: 0x1A1714)))           // its thumbnail on its way
+                continue
+            }
             var f = c
             f.clip(to: Path(fr))
-            if e.image.width <= e.image.height {
-                f.draw(Image(decorative: e.image, scale: 1), in: Self.cover(e.image, fr.size, at: CGPoint(x: fr.midX, y: fr.midY)))
+            if img.width <= img.height {
+                f.draw(Image(decorative: img, scale: 1), in: Self.cover(img, fr.size, at: CGPoint(x: fr.midX, y: fr.midY)))
             } else {
                 f.translateBy(x: fr.midX, y: fr.midY); f.rotate(by: .degrees(90))
-                f.draw(Image(decorative: e.image, scale: 1), in: Self.cover(e.image, CGSize(width: fr.height, height: fr.width), at: .zero))
+                f.draw(Image(decorative: img, scale: 1), in: Self.cover(img, CGSize(width: fr.height, height: fr.width), at: .zero))
             }
         }
         // dust printed in with the pictures; now and then a hair
@@ -382,12 +413,17 @@ struct PrintView: View {
     /// The files to share: the app's own while it holds the print, else exported from Photos.
     @State private var files: (jpg: URL?, dng: URL?) = (nil, nil)
     @State private var sheet = false
+    /// The print at the screen's size, once read; the medium thumbnail meanwhile.
+    @State private var big: CGImage?
+    @ObservedObject private var thumbs = ThumbTick.shared
 
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea().onTapGesture(perform: close)
             VStack(spacing: 10) {
-                Image(decorative: entry.image, scale: 1).resizable().aspectRatio(contentMode: .fit)
+                if let img = big ?? entry.thumb(.medium) {
+                    Image(decorative: img, scale: 1).resizable().aspectRatio(contentMode: .fit)
+                } else { Color(hex: 0x1A1714).aspectRatio(2 / 3, contentMode: .fit) }
                 Text(entry.label).font(.custom("Jost", size: 12)).foregroundColor(Palette.dim).multilineTextAlignment(.center)
                 HStack(spacing: 24) {
                     Button { sheet = true } label: { Text("SHARE").font(.custom("Jost", size: 12).weight(.bold)).kerning(2).foregroundColor(Palette.amber) }.buttonStyle(.plain)
@@ -399,6 +435,22 @@ struct PrintView: View {
             if sheet {
                 Color.black.opacity(0.35).ignoresSafeArea().onTapGesture { sheet = false }
                 VStack { Spacer(); ShareSheet(jpg: files.jpg, dng: files.dng) { sheet = false } }.padding(12)
+            }
+        }
+        .task {
+            // the print itself, at the screen's size (2400 px: a phone's long side and then some)
+            if FileManager.default.fileExists(atPath: entry.url.path) {
+                let u = entry.url
+                big = await Task.detached {
+                    CGImageSourceCreateWithURL(u as CFURL, nil).flatMap {
+                        CGImageSourceCreateThumbnailAtIndex($0, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
+                                                                    kCGImageSourceThumbnailMaxPixelSize: 2400] as CFDictionary)
+                    }
+                }.value
+            } else {
+                #if !targetEnvironment(macCatalyst)
+                if let id = entry.assetID { big = await Gallery.image(id, px: 2400) }
+                #endif
             }
         }
         .task {

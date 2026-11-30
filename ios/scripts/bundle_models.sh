@@ -9,7 +9,7 @@ DEST="$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/Models"
 mkdir -p "$DEST"
 CACHE="${DERIVED_FILE_DIR}/models"
 mkdir -p "$CACHE"
-for name in DepthAnythingV2Small_770x1036 DepthAnythingV2Small_168x224 Metric3Dv2Small_portrait Metric3Dv2Small_landscape; do
+for name in DepthAnythingV2Small_770x1036 DepthAnythingV2Small_168x224 Metric3Dv2Small_portrait Metric3Dv2Small_landscape RealESRGANGeneralX4v3_216; do
     pkg="$SRC/$name.mlpackage"
     [[ -d "$pkg" ]] || { echo "warning: missing $pkg"; continue; }
     if [[ ! -d "$CACHE/$name.mlmodelc" || "$pkg" -nt "$CACHE/$name.mlmodelc" ]]; then
@@ -19,4 +19,4 @@ for name in DepthAnythingV2Small_770x1036 DepthAnythingV2Small_168x224 Metric3Dv
     rm -rf "$DEST/$name.mlmodelc"
     cp -R "$CACHE/$name.mlmodelc" "$DEST/"
 done
-echo "bundled depth models into $DEST"
+echo "bundled depth and upres models into $DEST"

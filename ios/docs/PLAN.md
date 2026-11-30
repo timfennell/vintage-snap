@@ -303,6 +303,37 @@ No iOS release until the interface matches Android's. Gaps found against Android
 
 ## Tracking Android
 
+**Android a6200cb (ported 2026-11-29):** light table thumbnails in Caches/thumbs (Camera/Thumbs.swift):
+small/medium/large (384/1024/2048 px) JPEGs per print, keyed by Photos asset (or the print's file
+and its date on the Mac), made on two background workers, newest request first, dropped if not
+asked for again within 4 s; byte-capped LRUs in memory (RAM/40 small, RAM/28 medium+large, in
+place of Android's maxMemory/10 and /7); a missing level shrinks a bigger cached one, else Photos
+resizes the asset. PrintEntry no longer carries a picture: `own` (the medium thumbnail of a print
+developed this session) or `thumb(level)`. The album is indexed in Application Support/lighttable.json
+(asset id -> note, taken, Photos' modification date, or skip), so a launch reads only the album's
+list; a new or changed asset is read once and its thumbnails seeded then. Prints gone from the album
+leave the index and their thumbnails are pruned (only when the album was read). A
+PHPhotoLibraryChangeObserver (GalleryWatch) reloads 0.8 s after a change, held off while a frame
+develops. The table lays days left to right, each its own masonry block of up to four columns, with
+hand-laid jitter and a 1.6 deg tilt; off-screen strips aren't drawn or asked for; frames ask for the
+level their on-screen pixel height wants, and draw #1A1714 until it comes. The print view shows the
+medium thumbnail while the print loads at 2400 px. DNG: 16-bit unsigned LinearRaw with 2 stops of
+headroom (BaselineExposure +2), camera layout (IFD0 256 px RGB thumbnail, SubIFDs raw + full-size
+JPEG preview of the print after the roll end). Checked on the Mac: the new DNG renders as bright
+as the old float one did (same frame), exiftool validates it. One fix on top of Android:
+PreviewColorSpace is a LONG and sRGB is 2 (Android writes SHORT 1, gray gamma 2.2).
+
+**Android 0.1.25 / 0.1.26 (ported 2026-11-29):** a long lens (crop >= 1.4) shoots a 6-frame RAW burst
+(several brackets if the camera allows fewer), merged in the background while the shot finishes
+(the developer waits: `RawMerge.background/wait`); its frames and sub-photosite shifts are kept
+(`<name>.f<k>.raw16`, `.burst.json`) for `RawSuperRes` (Lucas-Kanade affine fit, `rawsr` gather at
+the print's size + 4% margin). Capture sharpening (`Sharpen.metal`, 0.7 plain / 0.9 SR / 0.25 after
+ML). ML upres OFF/2x/4x on the Focus shelf: Real-ESRGAN x4v3 in Core ML (scripts/convert_upres.py,
+one 216 px tile, bundled by bundle_models.sh); print long side to 6144 px (4608 on phones under
+6 GB). The darkroom timer learns per kind (`devS_{plain|sr}_{0|2|4}`). Labels show "MP SR".
+Checked on the Mac: a synthetic 6-frame burst (shifts found within ~0.2 px, blue error 0.040 -> 0.016)
+and an ML 2x develop of a test-roll frame; not yet on the iPhone.
+
 **Android 0.1.9 (2026-11-21), to match:** (1) the DNG is the print in HDR: the linear pass applies
 the film after the lens (vignette, lateral CA, halation, IR swap, crosstalk x balance, B&W mix,
 saturation, contrast as a line in stops with toe/shoulder slopes, fog, grain in stops), unclipped,

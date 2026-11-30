@@ -14,6 +14,7 @@ struct BodyView: View {
     @State private var shake: CGFloat = 0
     @State private var slap: CGFloat = 0
     @ObservedObject private var env = ChassisEnv.shared
+    @ObservedObject private var thumbs = ThumbTick.shared     // the corner's print, when its thumbnail arrives
     @State private var lastDrag: CGPoint?
     @State private var lastPinch: CGFloat = 1
     @State private var travelled: CGFloat = 0
@@ -98,7 +99,7 @@ struct BodyView: View {
             .contentShape(Rectangle()).onTapGesture { sheet = .bag }
             VStack(alignment: .trailing, spacing: 1) {
                 Text(b.stock.name).font(.custom("Jost", size: 12)).foregroundColor(Palette.amber)
-                Text(String(format: "EI %d%@ · RAW · %.1f MP", Int(b.ratedEI), b.push != 0 ? String(format: " (%+d)", b.push) : "", b.framing?.megapixels ?? 0))
+                Text(String(format: "EI %d%@ · RAW · ", Int(b.ratedEI), b.push != 0 ? String(format: " (%+d)", b.push) : "") + (b.framing?.mpLabel ?? "0.0 MP"))
                     .font(.custom("Jost", size: 10)).foregroundColor(Palette.dim)
             }
             .contentShape(Rectangle()).onTapGesture { sheet = .film }
@@ -340,7 +341,7 @@ struct BodyView: View {
                     depthLabels(b.depthStops, W * 0.335, mid)
                 }
                 #endif
-                WaistLevelViewer(print: b.prints.first?.image, developing: b.busy ? b.devStart.map { ($0, b.devSet) } : nil) { sheet = .lightTable }
+                WaistLevelViewer(print: b.prints.first?.thumb(.small), developing: b.busy ? b.devStart.map { ($0, b.devSet) } : nil) { sheet = .lightTable }
                     .frame(width: 70, height: 100).position(x: W * 0.50, y: mid)
                 DeckFrameCounter(shot: b.counterShows, total: b.stock.exposures)
                     .onTapGesture { sheet = .film }

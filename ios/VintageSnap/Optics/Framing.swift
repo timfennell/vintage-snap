@@ -34,6 +34,17 @@ struct Framing: Equatable {
         let h = min(w * 2 / 3, Float(camera.shortPx) / crop)
         return w * h / 1e6
     }
+
+    /// Merged at super-resolution from the RAW burst (Android 0.1.25): a lens that crops the camera a lot.
+    var superRes: Bool { crop >= 1.4 }   // PhoneRig.srCrop
+    /// What the print holds: with super-resolution, the crop merged at up to twice its size (to a 3456 px long side).
+    var printMegapixels: Float {
+        guard superRes else { return megapixels }
+        let long = Float(camera.longPx) / crop, k = min(max(3456 / long, 1), 2)
+        return megapixels * k * k
+    }
+    /// For labels: "8.0 MP", with super-resolution marked.
+    var mpLabel: String { String(format: "%.1f MP", printMegapixels) + (superRes ? " SR" : "") }
 }
 
 /// Lenses whose crop leaves less than this are hidden from the bag.

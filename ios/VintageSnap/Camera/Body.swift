@@ -13,7 +13,9 @@ struct PrintEntry: Identifiable {
     var roll: Int
     let frame: Int
     let label: String
-    let image: CGImage
+    /// The picture held in hand (a print developed this session, at the medium thumbnail's size);
+    /// prints read back from the gallery have none: theirs come from the thumbnail cache (`thumb`).
+    var own: CGImage? = nil
     let url: URL
     var stock = ""
     var bw = false
@@ -26,6 +28,8 @@ struct PrintEntry: Identifiable {
     var assetID: String? = nil
     /// The roll's rating when it was shot (nil: printed before it was noted).
     var push: Int? = nil
+    /// Its thumbnails' key while it's a file in the app (not yet, or never, in Photos).
+    var fileKey: String? = nil
 }
 
 /// The deck's depth slide (see BodyModel.depthMode): OFF, LIDR, PRLX.
@@ -72,17 +76,27 @@ final class BodyModel: ObservableObject {
         get { (UserDefaults.standard.object(forKey: "devEstimate") as? Float) ?? 40 }
         set { UserDefaults.standard.set(min(max(newValue, 5), 300), forKey: "devEstimate") }
     }
+    /// ML upres after stacking (Android 0.1.26): 0 off, 2 or 4 (the print that much larger than the camera's crop).
+    @Published private(set) var mlUpres: Int = UserDefaults.standard.integer(forKey: "mlUpres")
+    func setUpres(_ f: Int) { mlUpres = f; UserDefaults.standard.set(f, forKey: "mlUpres") }
+    /// What a development uses: the setting, when the model is there.
+    var upresInUse: Int { UpresML.available ? (ProcessInfo.processInfo.environment["VS_UPRES"].flatMap(Int.init) ?? mlUpres) : 0 }
+    /// The darkroom timer's setting by kind of development, each learnt from its own frames
+    /// (Android 0.1.26): plain, super-resolution (a long lens's burst), and either with ML upres at 2x or 4x.
+    private func devKey(superRes: Bool, upres: Int) -> String { "devS_\(superRes ? "sr" : "plain")_\(upres)" }
+    private func devEstimate(_ key: String) -> Float {
+        if let v = UserDefaults.standard.object(forKey: key) as? Float { return v }
+        return key.hasSuffix("_4") ? 120 : (key.hasSuffix("_2") ? 75 : (key.contains("_sr_") ? 35 : devEstimate))
+    }
+    private func learnDev(_ key: String, took: Float) {
+        UserDefaults.standard.set(min(max(0.6 * devEstimate(key) + 0.4 * took, 5), 400), forKey: key)
+    }
     /// The frame in development, as a placeholder on the light table (its timer instead of a picture).
     var developing: PrintEntry? {
         guard busy, let start = devStart else { return nil }
-        return PrintEntry(roll: roll, frame: framesShot, label: "in the darkroom", image: Self.blank,
+        return PrintEntry(roll: roll, frame: framesShot, label: "in the darkroom",
                           url: URL(fileURLWithPath: "/developing"), stock: stock.name, bw: stock.blackAndWhite, taken: start)
     }
-    private static let blank: CGImage = {
-        let ctx = CGContext(data: nil, width: 2, height: 3, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
-                            bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
-        return ctx.makeImage()!
-    }()
     /// LiDAR depth will come with the next frame (a Pro iPhone's wide camera): the LED says so.
     @Published private(set) var lidarLive = false
     #if !targetEnvironment(macCatalyst)
@@ -182,8 +196,17 @@ final class BodyModel: ObservableObject {
         if let m = env["VS_SHIFT"].flatMap(Float.init) { shiftY = m }
         if let t = env["VS_SHUTTER"], let i = shutterSpeeds.firstIndex(where: { $0.label == t }) { shutterPos = Float(i) }
         rollEnded = framesLeft <= 0; endOffered = rollEnded
+        // the whole table at once: only the album's list and the index are read (thumbnails come when drawn)
         loadPrints()
+        #if !targetEnvironment(macCatalyst)
+        // a print deleted in Photos (or added) while the app is open: the table follows
+        galleryWatch = GalleryWatch(developing: { [weak self] in self?.busy ?? false }, refresh: { [weak self] in self?.loadPrints() })
+        galleryWatch?.start()
+        #endif
     }
+    #if !targetEnvironment(macCatalyst)
+    private var galleryWatch: GalleryWatch?
+    #endif
 
     var lens: Lens { bag[min(lensIndex, bag.count - 1)] }
     var stock: FilmStock { filmStocks[min(stockIndex, filmStocks.count - 1)] }
@@ -588,7 +611,8 @@ final class BodyModel: ObservableObject {
         Feel.shared.clunk()
         Feel.shared.fire(shutterSeconds: shutterSeconds)
         busy = true; message = nil
-        devStart = Date(); devSet = devEstimate
+        let devK = devKey(superRes: fr.superRes, upres: upresInUse)
+        devStart = Date(); devSet = devEstimate(devK)
         ChassisEnv.shared.holdThroughCapture()           // the reflected world keeps its scene while the preview is black
         let breathe = breathing(crop: fr.crop)            // the view as the finder showed it
         let fogLeft = framesShot == 0 ? loadingLeft() : 0  // shot while the film was still going in
@@ -606,7 +630,7 @@ final class BodyModel: ObservableObject {
                              // `VS_STOPS`: develop at these stops, for checks (Android's redevelop uses 0)
                              exposureStops: ProcessInfo.processInfo.environment["VS_STOPS"].flatMap(Float.init) ?? sceneEV.map { exposureStops($0) } ?? 0,
                              tiltDeg: SIMD2(tiltX, tiltY), shiftMM: SIMD2(shiftX, shiftY),
-                             stock: stock, push: push, reciprocity: reciprocity(shutterSeconds), filter: filter)
+                             stock: stock, push: push, reciprocity: reciprocity(shutterSeconds), filter: filter, upres: upresInUse)
         #if !targetEnvironment(macCatalyst)
         // The ring drives the phone's lens. On autofocus a calibrated camera's lens says how far the
         // tapped subject is (the scale's anchor, checked against Metric3D); an uncalibrated one only
@@ -658,7 +682,7 @@ final class BodyModel: ObservableObject {
                 Self.dumpForChecks(res, negative: negative)
                 try? JSONEncoder().encode(info).write(to: url.deletingPathExtension().appendingPathExtension("json"))
                 if wantDng {
-                    try? LinearDNG.write(res.linear, to: url.deletingPathExtension().appendingPathExtension("dng"), mask: mask,
+                    try? LinearDNG.write(res.linear, to: url.deletingPathExtension().appendingPathExtension("dng"), mask: mask, preview: img,
                                          make: "Vintage Snap", model: lensName, software: "Vintage Snap (\(stockName))")
                 }
                 var assetID: String? = nil
@@ -678,22 +702,27 @@ final class BodyModel: ObservableObject {
                     var gone = [url, dngURL, url.deletingPathExtension().appendingPathExtension("json")]
                     let env = ProcessInfo.processInfo.environment
                     if env["VS_DUMP"] == nil && env["VS_KEEP"] == nil {
-                        gone += ["jpg", "dng", "raw16", "rawmeta.json", "uw.jpg", "uw.json", "par"].map { negative.deletingPathExtension().appendingPathExtension($0) }
+                        gone += (["jpg", "dng", "raw16", "rawmeta.json", "uw.jpg", "uw.json", "par", "burst.json"] + (0...8).map { "f\($0).raw16" }).map { negative.deletingPathExtension().appendingPathExtension($0) }
                     }
                     for u in gone { try? fm.removeItem(at: u) }
                     print("[gallery] saved \(url.lastPathComponent) to the album; the app's copies removed")
+                    await MainActor.run { self.galleryWatch?.start() }       // Photos access may have been given just now
                 } catch {
                     print("[gallery] save failed (\(error.localizedDescription)): the app keeps its copies")
                 }
                 #endif
+                // its thumbnails, made from the print in hand; the app holds the medium one this session
+                let fileKey = assetID == nil ? Thumbs.key(file: url) : nil
+                let held = Thumbs.shared.seed(assetID.map(Thumbs.key(asset:)) ?? fileKey!, img) ?? Thumbs.fit(img, ThumbLevel.medium.px)
                 print("[shoot] exposure \(String(format: "%+.1f", job.exposureStops)) stops by the meter and shutter")
                 print("[shoot] \(label) in \(res.timings.map { Int($0.1) }.reduce(0, +)) ms · \(res.scale.log)")
                 await MainActor.run {
-                    self.prints.insert(PrintEntry(roll: r, frame: f, label: label, image: img, url: url, stock: info.stock, bw: info.bw,
-                                                  source: URL(fileURLWithPath: jpeg.path), crop: fr.crop, taken: Date(), assetID: assetID, push: rated), at: 0)
+                    self.prints.insert(PrintEntry(roll: r, frame: f, label: label, own: held, url: url, stock: info.stock, bw: info.bw,
+                                                  source: URL(fileURLWithPath: jpeg.path), crop: fr.crop, taken: Date(), assetID: assetID, push: rated,
+                                                  fileKey: fileKey), at: 0)
                     self.subjectM = 1 / max(res.focusD, 1e-3)
                     // the timer learns: est = 0.6 est + 0.4 actual
-                    if let st = self.devStart { self.devEstimate = 0.6 * self.devEstimate + 0.4 * Float(Date().timeIntervalSince(st)) }
+                    if let st = self.devStart { self.learnDev(devK, took: Float(Date().timeIntervalSince(st))) }
                     self.devStart = nil
                     self.busy = false
                     ChassisEnv.shared.holdThroughCapture()     // ...and while the camera comes back
@@ -711,7 +740,7 @@ final class BodyModel: ObservableObject {
         print(String(format: "[shoot] lens position %.3f (%@)", rig.lensPosition, focusM.map { $0.isInfinite ? "ring at infinity" : String(format: "ring %.2f m", $0) } ?? "autofocus"))
         let hold = rig.heldAngle ?? Self.heldOrientation()
         rig.capture(dir: Self.negativesDir, name: negative.deletingPathExtension().lastPathComponent,
-                    orientation: hold) { result in
+                    orientation: hold, crop: fr.crop * breathe) { result in
             switch result {
             case .success(let u):
                 print("[rig] negative saved: \(u.lastPathComponent)")
@@ -853,10 +882,9 @@ final class BodyModel: ObservableObject {
         let files = (try? FileManager.default.contentsOfDirectory(at: Self.printsDir, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
         Task.detached(priority: .utility) {
             var out: [PrintEntry] = []
+            // only the prints' notes are read here (a file's header); the pictures come from the thumbnail cache when drawn
             for u in files.filter({ $0.pathExtension == "jpg" }) {
-                guard let src = CGImageSourceCreateWithURL(u as CFURL, nil),
-                      let img = CGImageSourceCreateThumbnailAtIndex(src, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true,
-                                                                             kCGImageSourceThumbnailMaxPixelSize: 1400] as CFDictionary) else { continue }
+                guard let src = CGImageSourceCreateWithURL(u as CFURL, nil) else { continue }
                 let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any] ?? [:]
                 let (note, taken) = PrintNote.read(props)
                 let n = u.deletingPathExtension().lastPathComponent    // VINTAGESNAP_R001_F02
@@ -866,19 +894,28 @@ final class BodyModel: ObservableObject {
                 let r = note?.roll ?? info?.roll ?? (parts.count > 1 ? Int(parts[1].dropFirst()) ?? 0 : 0)
                 let f = note?.frame ?? info?.frame ?? (parts.count > 2 ? Int(parts[2].dropFirst()) ?? 0 : 0)
                 let modified = (try? u.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
-                out.append(PrintEntry(roll: r, frame: f, label: note?.label ?? info?.label ?? "Roll \(r) · frame \(f)", image: img, url: u,
+                out.append(PrintEntry(roll: r, frame: f, label: note?.label ?? info?.label ?? "Roll \(r) · frame \(f)", url: u,
                                       stock: note?.stock ?? info?.stock ?? "", bw: note?.bw ?? info?.bw ?? false,
                                       source: info?.source.map { URL(fileURLWithPath: $0) }, crop: info?.crop ?? 0,
-                                      taken: taken ?? modified ?? Date(), push: note?.push))
+                                      taken: taken ?? modified ?? Date(), push: note?.push, fileKey: Thumbs.key(file: u)))
             }
+            var albumIDs: Set<String>? = []
             #if !targetEnvironment(macCatalyst)
             let held = Set(out.map(\.id))
-            out += await Gallery.prints().filter { !held.contains($0.id) }
+            let album = await Gallery.prints()
+            albumIDs = album.ids
+            out += album.prints.filter { !held.contains($0.id) }
             #endif
             out.pieceTogetherRolls()
             out.sort { $0.taken > $1.taken }                        // newest first, as the deck's thumbnail wants
+            // thumbnails of prints gone from the album (and the app) released; only when the album was read
+            if albumIDs != nil { Thumbs.shared.prune(keep: Set(out.compactMap(\.thumbKey))) }
             let found = out
-            await MainActor.run { self.prints = found }
+            await MainActor.run {
+                // the pictures held in hand this session stay with their prints; all in one go, so the table settles once
+                let own = Dictionary(self.prints.compactMap { p in p.own.map { (p.id, $0) } }, uniquingKeysWith: { a, _ in a })
+                self.prints = found.map { var p = $0; if p.own == nil { p.own = own[p.id] }; return p }
+            }
         }
     }
 

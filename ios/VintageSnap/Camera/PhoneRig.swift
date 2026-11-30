@@ -179,6 +179,8 @@ final class PhoneRig: NSObject, ObservableObject, @unchecked Sendable {
     /// One shot in progress: the RAW and the processed photo arrive separately.
     private final class Capture {
         let dir: URL, name: String, orientation: Int
+        /// The lens's crop of this camera: a long lens (crop >= srCrop) takes a longer burst, kept for super-resolution.
+        var crop: Float = 0
         let done: (Result<URL, Error>) -> Void
         var raw: AVCapturePhoto?, processed: AVCapturePhoto?
         var extras: [[UInt16]] = []           // the burst's further RAW frames (Android 0.1.7)
@@ -202,6 +204,11 @@ final class PhoneRig: NSObject, ObservableObject, @unchecked Sendable {
         lidarDevice = AVCaptureDevice.DiscoverySession(deviceTypes: [.builtInLiDARDepthCamera], mediaType: .video, position: .back).devices.first
         let lidar = lidarDevice != nil
         await MainActor.run { hasLiDAR = lidar }
+        // the probe for Android 0.1.25's question: how large a photo (and RAW) each camera offers
+        for d in found {
+            let sizes = Set(d.formats.flatMap { $0.supportedMaxPhotoDimensions.map { "\($0.width)x\($0.height)" } }).sorted()
+            Diagnostics.note("\(Self.describe(d).name): photo sizes " + sizes.joined(separator: ", "))
+        }
         Diagnostics.note("cameras: " + cams.map { String(format: "%@ %.1f mm", $0.name, $0.f36) }.joined(separator: ", ")
                          + " · LiDAR: " + (lidarDevice.map { "yes (\($0.localizedName))" } ?? "no"))
         CVMetalTextureCacheCreate(nil, nil, GPU.shared.device, nil, &textureCache)
@@ -257,6 +264,12 @@ final class PhoneRig: NSObject, ObservableObject, @unchecked Sendable {
             DispatchQueue.main.async { self.lidarLive = shownMode != .none }
             device = dev
             session.commitConfiguration()
+            // what RAW this camera gives here: Bayer or ProRAW, at what size (the probe, as above)
+            let raws = photo.availableRawPhotoPixelFormatTypes.map { AVCapturePhotoOutput.isAppleProRAWPixelFormat($0) ? "ProRAW" : "Bayer" }
+            let biggest = dev.activeFormat.supportedMaxPhotoDimensions.max { $0.width * $0.height < $1.width * $1.height }
+            Diagnostics.note("mounted \(Self.describe(physical).name): RAW " + (raws.isEmpty ? "none" : raws.joined(separator: "+"))
+                             + (biggest.map { ", largest photo \($0.width)x\($0.height)" } ?? "")
+                             + ", ProRAW supported: \(photo.isAppleProRAWSupported)")
             DispatchQueue.main.async { self.rotation = AVCaptureDevice.RotationCoordinator(device: dev, previewLayer: nil) }
             if !session.isRunning { session.startRunning() }
         }
@@ -426,10 +439,10 @@ final class PhoneRig: NSObject, ObservableObject, @unchecked Sendable {
     }
 
     /// Take a frame: a Bayer RAW and the processed photo, saved as `<dir>/<name>.*`; `done` gets the .raw16.
-    func capture(dir: URL, name: String, orientation: Int = 90, done: @escaping (Result<URL, Error>) -> Void) {
+    func capture(dir: URL, name: String, orientation: Int = 90, crop: Float = 0, done: @escaping (Result<URL, Error>) -> Void) {
         // the lens still travelling to the ring's distance: let it arrive (at most half a second)
         if focusBusy, (focusWaits += 1, focusWaits).1 < 25 {
-            queue.asyncAfter(deadline: .now() + 0.02) { [self] in DispatchQueue.main.async { self.capture(dir: dir, name: name, orientation: orientation, done: done) } }
+            queue.asyncAfter(deadline: .now() + 0.02) { [self] in DispatchQueue.main.async { self.capture(dir: dir, name: name, orientation: orientation, crop: crop, done: done) } }
             return
         }
         focusWaits = 0
@@ -444,6 +457,7 @@ final class PhoneRig: NSObject, ObservableObject, @unchecked Sendable {
         rawTypeInUse = rawType
         heroExposure = device.map(Self.exposure)
         let c = Capture(dir: dir, name: name, orientation: orientation, done: done)
+        c.crop = crop
         queue.async { [self] in
             // the processed photo turned as the phone is held (its EXIF); the RAW is turned in the develop
             photo.connection(with: .video)?.videoRotationAngle = 0
@@ -527,18 +541,35 @@ extension PhoneRig: AVCapturePhotoCaptureDelegate {
         return out
     }
 
-    /// Three more RAW frames at the same exposure, merged into the negative (RawMerge), then `done`.
+    /// A lens cropping the camera this much or more: its print merged at super-resolution (Android 0.1.25).
+    static let srCrop: Float = 1.4
+    static let burstExtra = 3, burstSRExtra = 5
+
+    /// More RAW frames at the same exposure (three; five for a long lens's super-resolution, in as
+    /// many brackets as the camera allows), merged into the negative (RawMerge) in the background
+    /// while the shot finishes; the developer waits for it (RawMerge.wait).
     private func burst(after c: Capture, rawType: OSType) {
-        let n = min(3, photo.maxBracketedCapturePhotoCount)
+        let superRes = c.crop >= Self.srCrop
+        let want = superRes ? Self.burstSRExtra : Self.burstExtra
+        let n = min(want - c.extras.count, photo.maxBracketedCapturePhotoCount)
         guard n > 0, let raw16 = c.raw16 else { c.done(c.raw16.map { .success($0) } ?? .failure(NSError(domain: "PhoneRig", code: 4))); return }
         let each = (0..<n).map { _ in AVCaptureAutoExposureBracketedStillImageSettings.autoExposureSettings(exposureTargetBias: 0) }
         let settings = AVCapturePhotoBracketSettings(rawPixelFormatType: rawType, processedFormat: nil, bracketedSettings: each)
+        let start = c.extras.count
         bursts[settings.uniqueID] = c
         burstDone[settings.uniqueID] = { [weak self] in
             guard let self else { return }
             let w = CVPixelBufferGetWidth(c.raw!.pixelBuffer!), h = CVPixelBufferGetHeight(c.raw!.pixelBuffer!)
+            // the camera brackets only so many at once: another bracket for the rest (a gained frame each time)
+            if c.extras.count < want && c.extras.count > start {
+                self.queue.async { self.burst(after: c, rawType: rawType) }
+                return
+            }
             let extras = c.extras.filter { $0.count == w * h }
-            do { try RawMerge.merge(raw16: raw16, extras: extras, w: w, h: h) } catch { print("[raw merge] failed: \(error)") }
+            c.extras = []
+            RawMerge.background(raw16: raw16) {
+                do { try RawMerge.merge(raw16: raw16, extras: extras, w: w, h: h, saveBurst: superRes) } catch { print("[raw merge] failed: \(error)") }
+            }
             self.finishDepth(c, raw16: raw16)
         }
         photo.capturePhoto(with: settings, delegate: self)
@@ -569,6 +600,7 @@ extension PhoneRig: AVCapturePhotoCaptureDelegate {
             try dng.write(to: base.appendingPathExtension("dng"))
             let raw16 = base.appendingPathExtension("raw16")
             try Self.writeNegative(pb, dng: dng, orientation: c.orientation, raw16: raw16)
+            Diagnostics.note("\(c.name): RAW \(CVPixelBufferGetWidth(pb))x\(CVPixelBufferGetHeight(pb))")
             // the burst's further frames (the DNG stays the single first frame)
             c.raw16 = raw16
             burst(after: c, rawType: rawTypeInUse)

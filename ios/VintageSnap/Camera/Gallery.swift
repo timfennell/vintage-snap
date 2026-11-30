@@ -53,37 +53,93 @@ enum Gallery {
         return got
     }
 
-    /// Prints read once, by asset id: the album is read again often, the pictures needn't be.
-    nonisolated(unsafe) private static var cache: [String: PrintEntry] = [:]
+    /// The light table's index (Android a6200cb lighttable.json): what each print in the album is
+    /// (its note, read from its EXIF once), by asset id, with the date Photos last changed it, or a
+    /// skip for assets that aren't prints. Opening the table then reads no print at all, only the album's list.
+    struct Indexed: Codable {
+        var mod: Double
+        var skip: Bool? = nil
+        var name: String? = nil
+        var note: PrintNote? = nil
+        var taken: Double? = nil
+    }
+    private static var indexURL: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("lighttable.json")
+    }
+    private static func loadIndex() -> [String: Indexed] {
+        guard let d = try? Data(contentsOf: indexURL) else { return [:] }
+        do { return try JSONDecoder().decode([String: Indexed].self, from: d) } catch { print("[gallery] light table index unreadable: \(error)"); return [:] }
+    }
+    private static func saveIndex(_ m: [String: Indexed]) {
+        guard let d = try? JSONEncoder().encode(m) else { return }
+        let tmp = indexURL.appendingPathExtension("part")
+        do { try d.write(to: tmp); _ = try FileManager.default.replaceItemAt(indexURL, withItemAt: tmp) }
+        catch { try? FileManager.default.moveItem(at: tmp, to: indexURL) }
+    }
 
-    /// The prints in the album (VINTAGESNAP_*, not the cameras' RAWs), oldest first.
-    static func prints() async -> [PrintEntry] {
+    /// The prints in the album (VINTAGESNAP_*, not the cameras' RAWs), oldest first, without their
+    /// pictures (the thumbnail cache has those); and the album's asset ids, or nil if it couldn't be
+    /// read (then nothing is taken off the table).
+    static func prints() async -> (prints: [PrintEntry], ids: Set<String>?) {
         let s = PHPhotoLibrary.authorizationStatus(for: .readWrite)
-        guard s == .authorized || s == .limited, let album = find() else { return [] }
+        guard s == .authorized || s == .limited else { return ([], nil) }
+        guard let album = find() else { return ([], []) }
         let o = PHFetchOptions(); o.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: true)]
         let assets = PHAsset.fetchAssets(in: album, options: o)
-        var out: [PrintEntry] = []
         var list: [PHAsset] = []
         assets.enumerateObjects { a, _, _ in list.append(a) }
+        var index = loadIndex(), changed = false, read = 0
+        let ids = Set(list.map(\.localIdentifier))
+        let before = index.count
+        index = index.filter { ids.contains($0.key) }                    // deleted from the album
+        if index.count != before { changed = true }
+        var out: [PrintEntry] = []
         for a in list {
-            if let c = cache[a.localIdentifier] { out.append(c); continue }
-            let res = PHAssetResource.assetResources(for: a)
-            guard let main = res.first(where: { $0.type == .photo }), main.originalFilename.hasPrefix("VINTAGESNAP_"),
-                  !main.originalFilename.hasSuffix("_RAW.dng") else { continue }
-            guard let data = await imageData(a), let src = CGImageSourceCreateWithData(data as CFData, nil),
-                  let img = CGImageSourceCreateThumbnailAtIndex(src, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true,
-                                                                         kCGImageSourceCreateThumbnailWithTransform: true,
-                                                                         kCGImageSourceThumbnailMaxPixelSize: 1400] as CFDictionary) else { continue }
-            let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any] ?? [:]
-            let (note, taken) = PrintNote.read(props)
-            let name = main.originalFilename
-            let e = PrintEntry(roll: note?.roll ?? 0, frame: note?.frame ?? 0, label: note?.label ?? name, image: img,
-                               url: URL(fileURLWithPath: "/photos").appendingPathComponent(name), stock: note?.stock ?? "", bw: note?.bw ?? false,
-                               taken: taken ?? a.creationDate ?? Date(), assetID: a.localIdentifier, push: note?.push)
-            cache[a.localIdentifier] = e
-            out.append(e)
+            let mod = (a.modificationDate ?? a.creationDate ?? .distantPast).timeIntervalSince1970
+            var e = index[a.localIdentifier]
+            if e == nil || e!.mod != mod {
+                // new, or changed in Photos: read once (its thumbnails made while the picture's in hand)
+                if e != nil { Thumbs.shared.forget(Thumbs.key(asset: a.localIdentifier)) }
+                guard let fresh = await readOne(a, mod) else { continue }     // not readable now (offline?): next time
+                e = fresh; index[a.localIdentifier] = fresh; changed = true; read += 1
+            }
+            guard let x = e, x.skip != true, let name = x.name else { continue }
+            let n = x.note
+            out.append(PrintEntry(roll: n?.roll ?? 0, frame: n?.frame ?? 0, label: n?.label ?? name,
+                                  url: URL(fileURLWithPath: "/photos").appendingPathComponent(name), stock: n?.stock ?? "", bw: n?.bw ?? false,
+                                  taken: x.taken.map { Date(timeIntervalSince1970: $0) } ?? a.creationDate ?? Date(),
+                                  assetID: a.localIdentifier, push: n?.push))
         }
-        return out
+        if changed { saveIndex(index) }
+        print("[gallery] light table: \(out.count) prints in the album (\(read) read from their files)")
+        return (out, ids)
+    }
+
+    /// One asset's entry: its note from the print's EXIF, or a skip.
+    private static func readOne(_ a: PHAsset, _ mod: Double) async -> Indexed? {
+        let res = PHAssetResource.assetResources(for: a)
+        guard let main = res.first(where: { $0.type == .photo }), main.originalFilename.hasPrefix("VINTAGESNAP_"),
+              !main.originalFilename.hasSuffix("_RAW.dng") else { return Indexed(mod: mod, skip: true) }
+        guard let data = await imageData(a), let src = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any] ?? [:]
+        let (note, taken) = PrintNote.read(props)
+        if let img = CGImageSourceCreateThumbnailAtIndex(src, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true,
+                                                                  kCGImageSourceCreateThumbnailWithTransform: true,
+                                                                  kCGImageSourceThumbnailMaxPixelSize: ThumbLevel.medium.px] as CFDictionary) {
+            Thumbs.shared.seed(Thumbs.key(asset: a.localIdentifier), img)
+        }
+        return Indexed(mod: mod, name: main.originalFilename, note: note, taken: taken?.timeIntervalSince1970)
+    }
+
+    /// The print at up to `px` on its long side, from Photos (the print view, while it's open).
+    static func image(_ assetID: String, px: Int) async -> CGImage? {
+        guard let a = PHAsset.fetchAssets(withLocalIdentifiers: [assetID], options: nil).firstObject else { return nil }
+        return await withCheckedContinuation { c in
+            let o = PHImageRequestOptions(); o.isNetworkAccessAllowed = true; o.deliveryMode = .highQualityFormat; o.resizeMode = .exact
+            let s = min(1, CGFloat(px) / CGFloat(max(a.pixelWidth, a.pixelHeight, 1)))
+            let size = CGSize(width: (CGFloat(a.pixelWidth) * s).rounded(), height: (CGFloat(a.pixelHeight) * s).rounded())
+            PHImageManager.default().requestImage(for: a, targetSize: size, contentMode: .aspectFit, options: o) { im, _ in c.resume(returning: im?.cgImage) }
+        }
     }
 
     private static func imageData(_ a: PHAsset) async -> Data? {
@@ -109,6 +165,44 @@ enum Gallery {
             if ok { if r.type == .photo { jpg = u } else { dng = u } }
         }
         return (jpg, dng)
+    }
+}
+
+/// Photos told of a change (Android's MediaStore ContentObserver): a print deleted in Photos while
+/// the app is open leaves the table. A burst of changes (a print and its DNG) is read once, 0.8 s
+/// after; not while a frame develops (its print lands in the album before the frame knows its asset).
+final class GalleryWatch: NSObject, PHPhotoLibraryChangeObserver {
+    private let refresh: @MainActor () -> Void
+    private let developing: @MainActor () -> Bool
+    private var pending: DispatchWorkItem?
+    private var registered = false
+
+    init(developing: @escaping @MainActor () -> Bool, refresh: @escaping @MainActor () -> Void) {
+        self.developing = developing; self.refresh = refresh
+        super.init()
+    }
+    /// Once Photos access is given (never asks for it itself).
+    func start() {
+        let s = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        guard !registered, s == .authorized || s == .limited else { return }
+        registered = true
+        PHPhotoLibrary.shared().register(self)
+    }
+    deinit { if registered { PHPhotoLibrary.shared().unregisterChangeObserver(self) } }
+
+    func photoLibraryDidChange(_ changeInstance: PHChange) {
+        DispatchQueue.main.async { self.later(0.8) }
+    }
+    private func later(_ s: Double) {
+        pending?.cancel()
+        let w = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            MainActor.assumeIsolated {
+                if self.developing() { self.later(2) } else { self.refresh() }
+            }
+        }
+        pending = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + s, execute: w)
     }
 }
 #endif

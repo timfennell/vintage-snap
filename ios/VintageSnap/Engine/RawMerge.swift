@@ -15,10 +15,43 @@ import Foundation
 ///  - The sum is written back; when white x frames still fits 16 bits it is kept as it is, with
 ///    the black and white levels scaled to match, else the mean.
 enum RawMerge {
+    /// Merges running in the background (Android 0.1.25: the shutter isn't held for them), by negative.
+    nonisolated(unsafe) private static var running: [String: DispatchGroup] = [:]
+    private static let lock = NSLock()
+
+    /// How many frames went into a negative (its .rawmeta.json's mergedFrames).
+    static func mergedFrames(_ raw16: URL) -> Int {
+        let m = raw16.deletingPathExtension().appendingPathExtension("rawmeta.json")
+        guard let d = try? Data(contentsOf: m), let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { return 1 }
+        return (j["mergedFrames"] as? NSNumber)?.intValue ?? 1
+    }
+
+
+    /// Runs `work` (the merge into `raw16`) off the shutter's path.
+    static func background(raw16: URL, _ work: @escaping () -> Void) {
+        let g = DispatchGroup()
+        lock.lock(); running[raw16.path] = g; lock.unlock()
+        g.enter()
+        DispatchQueue.global(qos: .userInitiated).async {
+            work()
+            lock.lock(); if running[raw16.path] === g { running[raw16.path] = nil }; lock.unlock()
+            g.leave()
+        }
+    }
+
+    /// Waits for a negative's background merge, if one is running (the developer, before reading it).
+    static func wait(for raw16: URL) {
+        lock.lock(); let g = running[raw16.path]; lock.unlock()
+        if let g { print("[raw merge] the developer waits for the burst merge"); g.wait() }
+    }
+
     /// Merges `extras` (w x h photosites each) into the negative at `raw16` (+ its .rawmeta.json);
     /// returns how many frames went in and each extra's shift (photosites).
     @discardableResult
-    static func merge(raw16: URL, extras: [[UInt16]], w: Int, h: Int) throws -> (frames: Int, shifts: [(Int, Int)], kept: [Double]) {
+    /// `saveBurst` (Android 0.1.25, the super-resolution merge): each kept frame is also saved beside
+    /// the negative (`<name>.f<k>.raw16`), with where it sits to a fraction of a photosite and its
+    /// tile weights, in `<name>.burst.json`, for RawSuperRes at development.
+    static func merge(raw16: URL, extras: [[UInt16]], w: Int, h: Int, saveBurst: Bool = false) throws -> (frames: Int, shifts: [(Int, Int)], kept: [Double]) {
         if extras.isEmpty { return (1, [], []) }
         let t0 = Date()
         let metaURL = raw16.deletingPathExtension().appendingPathExtension("rawmeta.json")
@@ -64,6 +97,26 @@ enum RawMerge {
             }
             return s / Float(max(n, 1))
         }
+        func ssd(_ a: [Float], _ b: [Float], _ aw: Int, _ ah: Int, _ sx: Int, _ sy: Int, _ step: Int, _ margin: Int) -> Float {
+            var s: Float = 0, n = 0
+            var y = margin
+            while y < ah - margin {
+                var x = margin
+                while x < aw - margin { let d = a[y * aw + x] - b[(y + sy) * aw + (x + sx)]; s += d * d; n += 1; x += step }
+                y += step
+            }
+            return s / Float(max(n, 1))
+        }
+        // the shift to a fraction: a parabola through the match's error either side
+        func para(_ m: Float, _ z: Float, _ p: Float) -> Float { let d = m - 2 * z + p; return d > 1e-6 ? min(max((m - p) / (2 * d), -0.5), 0.5) : 0 }
+        func writeRaw(_ a: [UInt16], _ u: URL) throws { try a.map { $0.littleEndian }.withUnsafeBytes { try Data($0).write(to: u) } }
+        let base = raw16.deletingPathExtension().lastPathComponent, dir = raw16.deletingLastPathComponent()
+        var burstFrames: [[String: Any]] = []
+        if saveBurst {
+            let f = base + ".f0.raw16"
+            try writeRaw(ref, dir.appendingPathComponent(f))
+            burstFrames.append(["file": f, "dx": 0.0, "dy": 0.0])
+        }
         let refB = binned(ref), refC = coarse(refB)
         var sum = ref.map { Int($0) }
         var used = 1, shifts: [(Int, Int)] = [], keptShares: [Double] = []
@@ -82,6 +135,12 @@ enum RawMerge {
                 let v = sad(refB, exB, bw, bh, sx, sy, 6, 60); if v < best { best = v; fx = sx; fy = sy }
             } }
             let ox = 2 * fx, oy = 2 * fy                           // even: the colour pattern stays in register
+            var subX: Float = 0, subY: Float = 0
+            if saveBurst {
+                let s0 = ssd(refB, exB, bw, bh, fx, fy, 3, 60)
+                subX = para(ssd(refB, exB, bw, bh, fx - 1, fy, 3, 60), s0, ssd(refB, exB, bw, bh, fx + 1, fy, 3, 60))
+                subY = para(ssd(refB, exB, bw, bh, fx, fy - 1, 3, 60), s0, ssd(refB, exB, bw, bh, fx, fy + 1, 3, 60))
+            }
             // tile by tile: how well it agrees with the first frame (1 agrees .. 0 moved there)
             let tx = (w + tile - 1) / tile, ty = (h + tile - 1) / tile
             var wt = [Float](repeating: 0, count: tx * ty)
@@ -139,6 +198,12 @@ enum RawMerge {
                     }
                 }
             } }
+            if saveBurst {
+                let f = base + ".f\(burstFrames.count).raw16"
+                try writeRaw(ex, dir.appendingPathComponent(f))
+                burstFrames.append(["file": f, "dx": Double(2 * (Float(fx) + subX)), "dy": Double(2 * (Float(fy) + subY)),
+                                    "weights": wm.map { Double(Int($0 * 1000)) / 1000 }])
+            }
             used += 1
             print(String(format: "[raw merge] frame shifted %d,%d photosites, %d of %d tiles agree", ox, oy, kept, tiles))
         }
@@ -152,6 +217,13 @@ enum RawMerge {
             meta["white"] = Double(white) * Double(used)
         }
         meta["mergedFrames"] = used
+        if saveBurst && burstFrames.count > 1 {
+            let tx = (w + tile - 1) / tile, ty = (h + tile - 1) / tile
+            let j: [String: Any] = ["width": w, "height": h, "tile": tile, "tx": tx, "ty": ty, "frames": burstFrames,
+                                    // a single frame's own levels (the negative's are scaled when the sum is kept)
+                                    "black": Array(blackArr.prefix(4)), "white": Double(white)]
+            try JSONSerialization.data(withJSONObject: j).write(to: dir.appendingPathComponent(base + ".burst.json"))
+        }
         try JSONSerialization.data(withJSONObject: meta).write(to: metaURL)
         print("[raw merge] \(used) frames in \(Int(Date().timeIntervalSince(t0) * 1000)) ms (\(keepSum ? "sum kept" : "mean"))")
         return (used, shifts, keptShares)

@@ -103,7 +103,7 @@ struct BagSheet: View {
     private func lensRow(_ l: Lens, _ fr: Framing, selected: Bool, _ action: @escaping () -> Void) -> some View {
         let iris = l.isPinhole ? "pinhole \(l.pinholeMM) mm" : (l.blades >= 3 ? "\(l.blades)-blade iris" : "round iris")
         let move = l.tiltRange.map { " · tilt \(Int($0))°" } ?? l.shiftRange.map { " · shift \(Int($0)) mm" } ?? ""
-        let specs = "\(iris) · close \(Int(l.minFocusM * 100)) cm\(move) · \(fr.cameraRole) " + String(format: "%.1f MP", fr.megapixels)
+        let specs = "\(iris) · close \(Int(l.minFocusM * 100)) cm\(move) · \(fr.cameraRole) " + fr.mpLabel
             + (fr.isWider(than: l) ? String(format: " · at the %@'s %.0f mm view", fr.cameraRole, fr.camera.f36) : "")
         return Button(action: action) {
             VStack(alignment: .leading, spacing: 1) {
@@ -134,6 +134,7 @@ struct BagSheet: View {
 /// screen, and as the camera bag's Film shelf.
 struct FilmShelf: View {
     @ObservedObject var model: BodyModel
+    @ObservedObject private var thumbs = ThumbTick.shared
     let loaded: () -> Void
     @State private var choice = 0
     @State private var push = 0
@@ -190,8 +191,8 @@ struct FilmShelf: View {
         VStack(spacing: 6) {
             // a print on it: the chosen film beside a sample of it; tap it for the loupe
             HStack(alignment: .top, spacing: 10) {
-                if let sm = sample(s) {
-                    Image(decorative: sm.entry.image, scale: 1).resizable().aspectRatio(contentMode: .fill)
+                if let sm = sample(s), let pic = sm.entry.thumb(.small) {
+                    Image(decorative: pic, scale: 1).resizable().aspectRatio(contentMode: .fill)
                         .frame(width: 84, height: 116).clipped()
                         .overlay(RoundedRectangle(cornerRadius: 2).stroke(Color.black.opacity(0.6), lineWidth: 1))
                         .onTapGesture { loupe = sm.entry }
@@ -247,6 +248,30 @@ struct FocusShelf: View {
     @ObservedObject var model: BodyModel
     let started: () -> Void
     var body: some View {
+        // ML upres (Android 0.1.26): after the burst is stacked, a neural enlarger (Real-ESRGAN)
+        // makes the print 2x or 4x the camera's crop, before the lens and the film are put on it
+        VStack(alignment: .leading, spacing: 4) {
+            Text("ML UPRES").font(.custom("Jost", size: 13).weight(.bold)).kerning(1).foregroundColor(Palette.cream)
+            Text(String(format: "After the burst is stacked, a neural enlarger makes the print 2x or 4x the camera's crop (up to %.0f px), before the lens and film go on. Slower to develop.", Developer.upresPrintMax))
+                .font(.custom("Jost", size: 11)).foregroundColor(Palette.dim).fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 8) {
+                ForEach([(0, "OFF"), (2, "2×"), (4, "4×")], id: \.0) { f, label in
+                    let on = model.mlUpres == f
+                    Button { model.setUpres(f); Feel.shared.click() } label: {
+                        Text(label).font(.custom("Jost", size: 13).weight(.bold)).foregroundColor(on ? Palette.leather : Palette.cream)
+                            .padding(.horizontal, 16).padding(.vertical, 8)
+                            .background(RoundedRectangle(cornerRadius: 4).fill(on ? Palette.amber : Palette.leather))
+                    }.buttonStyle(.plain)
+                }
+                Spacer().frame(width: 4)
+                if model.mlUpres > 0 {
+                    Text(UpresML.available ? "model ready" : "the model isn't in this build")
+                        .font(.custom("Jost", size: 11)).foregroundColor(UpresML.available ? Palette.amber : Palette.led)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12).background(RoundedRectangle(cornerRadius: 6).fill(Palette.panel))
         ForEach(model.rig.cameras, id: \.id) { cam in
             let focusable = model.rig.focusable(cam.id)
             let cal = FocusCalibration.load(cam.id)
@@ -318,6 +343,7 @@ struct CalibrationBanner: View {
 struct FilmLoupe: View {
     let entry: PrintEntry
     let close: () -> Void
+    @ObservedObject private var thumbs = ThumbTick.shared
     @State private var image: CGImage?
     @State private var scale: CGFloat = 3
     @State private var base: CGFloat = 3
@@ -326,7 +352,7 @@ struct FilmLoupe: View {
 
     var body: some View {
         GeometryReader { g in
-            let img = image ?? entry.image
+            if let img = image ?? entry.thumb(.medium) {
             let fit = min(g.size.width / CGFloat(img.width), g.size.height / CGFloat(img.height))
             let t = Float(min(max((scale - 2) / 1.5, 0), 1))
             ZStack {
@@ -345,6 +371,7 @@ struct FilmLoupe: View {
                 DragGesture(minimumDistance: 4).onChanged { v in pan = CGSize(width: basePan.width + v.translation.width, height: basePan.height + v.translation.height) }
                     .onEnded { _ in basePan = pan }))
             .onTapGesture(perform: close)
+            } else { Color(hex: 0xE9EAEE).onTapGesture(perform: close) }
         }
         .ignoresSafeArea()
         .task {

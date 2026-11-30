@@ -32,6 +32,8 @@ struct DevelopJob {
     var push = 0
     var reciprocity: Float = 0
     var filter: LensFilter = lensFilters[0]
+    /// ML upres after stacking (Android 0.1.26, UpresML): 0 off, 2 or 4 times the camera's crop.
+    var upres = 0
 }
 
 struct DevelopResult {
@@ -52,12 +54,21 @@ struct DevelopResult {
 /// the RAW over the same crop at the JPEG's exposure, then the lens engine.
 final class Developer {
     static let printLongMin: Float = 3456
+    /// The print's long side at most with ML upres (Android 6144, so the lens and film passes still
+    /// fit the GPU); a phone with under 6 GB is held to 4608 (the lens engine's textures at 6144 px
+    /// would come near the memory iOS gives an app).
+    static var upresPrintMax: Float { ProcessInfo.processInfo.physicalMemory < 6_000_000_000 ? 4608 : 6144 }
 
     private var depth: DepthModel?
     private var metric: MetricDepthModel?
     let engine = LensEngine()
     /// The last RAW developed (for checks against the Android app's).
     private(set) var lastRaw: MTLTexture?
+    /// The last development's source was merged at super-resolution from its burst.
+    private(set) var lastSuperRes = false
+    /// ... and enlarged by the ML upres.
+    private(set) var lastUpres = false
+
 
     func develop(_ job: DevelopJob) throws -> DevelopResult {
         var t: [(String, Double)] = []
@@ -69,7 +80,11 @@ final class Developer {
         guard let full = Picture8.load(job.jpeg) else { throw NSError(domain: "Developer", code: 1) }
         let crop = Self.cropRect(full.width, full.height, job.crop)
         let cropped = job.crop > 0 ? full.cropped(crop.x, crop.y, crop.w, crop.h) : full
-        let up = job.crop > 0 ? min(max(Self.printLongMin / Float(max(cropped.width, cropped.height)), 1), 2) : 1
+        // With ML upres the print is that many times the crop: the source enlarged by the model, then developed.
+        let nativeLong = Float(max(cropped.width, cropped.height))
+        let upresOn = job.upres > 0 && UpresML.available
+        let up = upresOn ? max(min(Self.upresPrintMax, nativeLong * Float(job.upres)) / nativeLong, 1)
+            : (job.crop > 0 ? min(max(Self.printLongMin / nativeLong, 1), 2) : 1)
         let photo = up > 1.01 ? cropped.scaled(Int(Float(cropped.width) * up), Int(Float(cropped.height) * up)) : cropped
         let focalOverLong = job.focalOverLong * (job.crop > 0 ? job.crop : 1)
         lap("decode")
@@ -78,16 +93,55 @@ final class Developer {
         let w = photo.width, h = photo.height
 
         var src: MTLTexture, srcRect = SIMD4<Float>(0, 0, 1, 1), exposure: Float = 1, srcLinear = false
+        var rawFull: MTLTexture?
+        lastSuperRes = false
         if let raw16 = job.raw16 {
-            let rp = RawDeveloper.develop(try RawNegative.load(raw16: raw16))
-            src = rp; srcLinear = true; lastRaw = rp
+            RawMerge.wait(for: raw16)                     // the burst merged in the background
+            let neg = try RawNegative.load(raw16: raw16)
+            let rp = RawDeveloper.develop(neg)
+            src = rp; srcLinear = true; lastRaw = rp; rawFull = rp
             srcRect = SIMD4(Float(crop.x) / Float(full.width), Float(crop.y) / Float(full.height),
                             Float(crop.w) / Float(full.width), Float(crop.h) / Float(full.height))
             exposure = Self.matchExposure(rp, jpegCrop: photo, rect: srcRect)
             lap("raw")
+            // A lens cropping the camera a lot: the print merged at super-resolution from the burst
+            // (Android 0.1.25: true detail from the hand's tremor between frames, not an enlargement),
+            // over the crop and a margin round it (the lens's warp reaches a little outside).
+            if job.crop > 0, let bj = RawSuperRes.burstJSON(for: raw16) {
+                let c = srcRect
+                let mx = c.z * 0.04, my = c.w * 0.04
+                let ex0 = max(0, c.x - mx), ey0 = max(0, c.y - my)
+                let ex1 = min(1, c.x + c.z + mx), ey1 = min(1, c.y + c.w + my)
+                let rect = SIMD4<Float>(ex0, ey0, ex1 - ex0, ey1 - ey0)
+                let sw = Int(Float(w) * rect.z / c.z), sh = Int(Float(h) * rect.w / c.w)
+                let merged = RawMerge.mergedFrames(raw16)
+                if let sr = RawSuperRes.develop(burstJSON: bj, negative: neg, mergedFrames: merged, rect: rect, outW: sw, outH: sh, crop: job.crop) {
+                    src = sr; lastSuperRes = true
+                    srcRect = SIMD4((c.x - ex0) / rect.z, (c.y - ey0) / rect.w, c.z / rect.z, c.w / rect.w)
+                    lap("super-res")
+                } else { print("[develop] super-res failed: the single merged frame instead") }
+            }
         } else {
             src = GPU.shared.texture(w, h, .rgba8Unorm, usage: .shaderRead)
             photo.rgba.withUnsafeBytes { p in src.replace(region: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0, withBytes: p.baseAddress!, bytesPerRow: w * 4) }
+        }
+        // ML upres (Android 0.1.26): the stacked (or super-resolved) source at the camera's own detail,
+        // enlarged by the model to the print's size; highlights the model's 8-bit input clipped come from the RAW.
+        lastUpres = false
+        if upresOn {
+            do {
+                src = try UpresML.run(src: src, srcRect: srcRect, linear: srcLinear, exposure: exposure,
+                                      nativeW: max(cropped.width, 1), nativeH: max(cropped.height, 1), outW: w, outH: h)
+                srcRect = SIMD4(0, 0, 1, 1); lastUpres = true
+                lap("ML upres")
+            } catch { print("[develop] ML upres failed: developed without it (\(error))") }
+        }
+        // Capture sharpening before the lens and the film (Android 0.1.25): a RAW source
+        // (demosaiced, or merged at super-resolution) is soft; after ML upres only a touch.
+        // The JPEG is sharpened already.
+        if srcLinear {
+            src = Sharpen.apply(src, amount: lastUpres ? 0.25 : (lastSuperRes ? 0.9 : 0.7))
+            lap("sharpen")
         }
         // The scene's distances: LiDAR's when the phone has it (measured, in metres), else Metric3D's.
         let md: DepthMap
@@ -155,12 +209,12 @@ final class Developer {
         look.sceneKey = sceneKey
         // Lights over the whole camera frame, in the print's pixels (outside it: off the frame),
         // found at the RAW's matched exposure, then exposed as the picture is (the meter's stops).
-        if srcLinear {
-            let sx = Float(full.width) / Float(src.width), sy = Float(full.height) / Float(src.height)
+        if let rf = rawFull {
+            let sx = Float(full.width) / Float(rf.width), sy = Float(full.height) / Float(rf.height)
             let stopGain = pow(2, job.exposureStops)
             let k: Float = exposure * sx * sy * up * up * stopGain
             let cx = Float(crop.x), cy = Float(crop.y)
-            engine.extraLights = Flare.find(in: src, threshold: 0.9 / exposure).map { l -> LightSource in
+            engine.extraLights = Flare.find(in: rf, threshold: 0.9 / exposure).map { l -> LightSource in
                 let x: Float = (l.x * sx - cx) * up
                 let y: Float = (l.y * sy - cy) * up
                 let px = Int(Float(l.pixels) * sx * sy * up * up)

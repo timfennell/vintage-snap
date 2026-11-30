@@ -18,6 +18,19 @@ private struct RawParams {
 /// lens shading, demosaic, white balance with clipped highlights going white,
 /// camera -> XYZ -> linear sRGB. Out: an upright, scene-linear RGBA16F texture with mips.
 enum RawDeveloper {
+    /// The lens shading gains as a texture (a 1 x 1 of ones when the negative has none).
+    static func shadingTexture(_ neg: RawNegative) -> (MTLTexture, Bool) {
+        let hasShading = neg.shadingW > 0 && neg.shadingH > 0 && neg.shading.count >= neg.shadingW * neg.shadingH * 4
+        let sw = hasShading ? neg.shadingW : 1, sh = hasShading ? neg.shadingH : 1
+        let shading = GPU.shared.texture(sw, sh, .rgba16Float, usage: .shaderRead)
+        let gains: [Float16] = hasShading ? neg.shading.prefix(sw * sh * 4).map { Float16($0) } : [1, 1, 1, 1]
+        gains.withUnsafeBytes { p in
+            shading.replace(region: MTLRegionMake2D(0, 0, sw, sh), mipmapLevel: 0,
+                            withBytes: p.baseAddress!, bytesPerRow: sw * 8)
+        }
+        return (shading, hasShading)
+    }
+
     static func develop(_ neg: RawNegative) -> MTLTexture {
         let gpu = GPU.shared
         let raw = gpu.texture(neg.width, neg.height, .r16Uint, usage: .shaderRead)
@@ -25,14 +38,7 @@ enum RawDeveloper {
             raw.replace(region: MTLRegionMake2D(0, 0, neg.width, neg.height), mipmapLevel: 0,
                         withBytes: p.baseAddress!, bytesPerRow: neg.width * 2)
         }
-        let hasShading = neg.shadingW > 0 && neg.shadingH > 0 && neg.shading.count >= neg.shadingW * neg.shadingH * 4
-        let sw = hasShading ? neg.shadingW : 1, sh = hasShading ? neg.shadingH : 1
-        let shading = gpu.texture(sw, sh, .rgba16Float, usage: .shaderRead)
-        let gains: [Float16] = hasShading ? neg.shading.prefix(sw * sh * 4).map { Float16($0) } : [1, 1, 1, 1]
-        gains.withUnsafeBytes { p in
-            shading.replace(region: MTLRegionMake2D(0, 0, sw, sh), mipmapLevel: 0,
-                            withBytes: p.baseAddress!, bytesPerRow: sw * 8)
-        }
+        let (shading, hasShading) = shadingTexture(neg)
         let (uw, uh) = neg.uprightSize
         let out = gpu.texture(uw, uh, .rgba16Float, mips: true)
         var params = RawParams(camToXyz: neg.forward, black: neg.black,

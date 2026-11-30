@@ -35,7 +35,9 @@ unsigned `.ipa` (`scripts/build_ipa.sh`) that you sign with your own Apple ID wh
 
 The depth models (Depth Anything V2 Small, Apache-2.0; Metric3D v2 ViT-Small, BSD-2) are
 compiled into the app at build time from `scripts/convert_depth.py` / `convert_metric3d.py`
-output (`scripts/bundle_models.sh`), so the `.ipa` is about 190 MB.
+output (`scripts/bundle_models.sh`), so the `.ipa` is about 190 MB. ML upres uses Real-ESRGAN's
+realesr-general-x4v3 (BSD-3-Clause, `licenses/Real-ESRGAN-BSD-3-Clause.txt`), converted by
+`scripts/convert_upres.py`.
 
 ## Licence
 
