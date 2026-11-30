@@ -337,6 +337,39 @@ private fun FocusShelf(body: Body, haptics: Haptics, onBack: () -> Unit) {
                         .clickable { body.startCalibration(c); haptics.click(); onBack() }.padding(horizontal = 12.dp, vertical = 8.dp))
             }
         }
+        item { Credits() }
+    }
+}
+
+/** What the app is made with, and the licences: each line opens its project. */
+private val credits = listOf(
+    Triple("Vintage Click", "GPL-3.0 · the lenses, film stocks, filters, sounds, lens and film shaders, and the icon", "https://github.com/timfennell/vintage-click"),
+    Triple("Depth Anything V2 Small", "Apache-2.0 · relative depth for every print and the live finder", "https://github.com/DepthAnything/Depth-Anything-V2"),
+    Triple("Metric3D v2 ViT-S", "BSD-2-Clause · the depth's scale in metres", "https://github.com/YvanYin/Metric3D"),
+    Triple("Real-ESRGAN", "BSD-3-Clause · realesr-general-x4v3, the ML upres enlarger", "https://github.com/xinntao/Real-ESRGAN"),
+    Triple("ONNX Runtime", "MIT · runs the models on the phone", "https://github.com/microsoft/onnxruntime"),
+    Triple("ARCore", "Google APIs Terms of Service · parallax capture's depth", "https://developers.google.com/ar"),
+    Triple("Jost", "SIL Open Font License · by indestructible type*, in place of Futura", "https://github.com/indestructible-type/Jost"),
+)
+
+@Composable
+private fun Credits() {
+    val uri = androidx.compose.ui.platform.LocalUriHandler.current
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val version = remember { runCatching { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName }.getOrNull() ?: "" }
+    Column(Modifier.fillMaxWidth().padding(top = 12.dp).clip(RoundedCornerShape(6.dp)).background(Palette.panel).padding(12.dp)) {
+        Text("CREDITS", color = Palette.cream, fontSize = 13.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
+        Text("Vintage Snap $version · an Ohi Kor S3 · free software under GPL-3.0. Lens, film and camera makers' names are fictional.",
+            color = Palette.dim, fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp, bottom = 6.dp))
+        for ((name, what, url) in credits) {
+            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp)).clickable { runCatching { uri.openUri(url) } }.padding(vertical = 6.dp)) {
+                Text(name, color = Palette.amber, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                Text(what, color = Palette.dim, fontSize = 11.sp)
+            }
+        }
+        Text("Source code: github.com/timfennell/vintage-snap", color = Palette.amber, fontSize = 11.sp,
+            modifier = Modifier.padding(top = 6.dp).clip(RoundedCornerShape(4.dp))
+                .clickable { runCatching { uri.openUri("https://github.com/timfennell/vintage-snap") } }.padding(vertical = 6.dp))
     }
 }
 
