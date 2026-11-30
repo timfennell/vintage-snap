@@ -16,16 +16,19 @@ S2's successor in Vintage Click's line.
 GPL-3.0, like Vintage Click.
 
 <p align="center">
-  <img src="docs/img/screens/camera.jpg" width="24%" alt="The camera: finder, readout, rings and the deck">
-  <img src="docs/img/screens/lens-bag.jpg" width="24%" alt="The camera bag: lenses by collection">
-  <img src="docs/img/screens/film.jpg" width="24%" alt="The film shelf: load a roll, rate it">
-  <img src="docs/img/screens/filters.jpg" width="24%" alt="The filter shelf">
+  <img src="docs/img/screens/camera.jpg" width="31%" alt="The camera: finder, readout, rings and the deck">
+  <img src="docs/img/screens/lens-bag.jpg" width="31%" alt="The camera bag: lenses by collection">
+  <img src="docs/img/screens/film.jpg" width="31%" alt="The film shelf: load a roll, rate it">
 </p>
 <p align="center">
-  <img src="docs/img/screens/light-table.jpg" width="24%" alt="The light table: contact strips by day">
-  <img src="docs/img/screens/loupe.jpg" width="24%" alt="The light table through the loupe">
-  <img src="docs/img/screens/print.jpg" width="24%" alt="A print held up from the light table">
-  <img src="docs/img/screens/focus-upres.jpg" width="24%" alt="The focus shelf: ML upres and focus calibration">
+  <img src="docs/img/screens/filters.jpg" width="31%" alt="The filter shelf">
+  <img src="docs/img/screens/focus-upres.jpg" width="31%" alt="The focus shelf: ML upres and focus calibration">
+  <img src="docs/img/screens/light-table.jpg" width="31%" alt="The light table: contact strips by day">
+</p>
+<p align="center">
+  <img src="docs/img/screens/loupe.jpg" width="31%" alt="The light table through the loupe">
+  <img src="docs/img/screens/print.jpg" width="31%" alt="A print held up from the light table">
+  <img src="docs/img/screens/share.jpg" width="31%" alt="Hold a print to share it or its DNG">
 </p>
 
 ## Features
