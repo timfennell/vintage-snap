@@ -72,6 +72,9 @@ data class DevelopJob(
     val upresModel: File? = null,
     /** First frame: how much of the loading was still to go when it was shot (1 = at once): the fog's reach. */
     val rollEndAmount: Float = 1f,
+    /** The shutter speed set (s) and when the shutter fired (ms; 0: now). */
+    val shutterSeconds: Float = 0f,
+    val shotAt: Long = 0L,
 )
 
 /** The smallest long side a cropped print is developed at (it's enlarged up to 2x to get there). */
@@ -579,7 +582,8 @@ class Developer(private val context: Context) {
                 val mask = if (job.rollEnd != app.relens.film.RollEnds.Kind.None)
                     app.relens.film.RollEnds.Mask(job.rollEnd, w, h, job.rollSeed, job.stock.blackAndWhite, job.rollEndAmount) else null
                 val tmp = FloatArray(2); val col = FloatArray(3)
-                DngWriter.write(dng, w, h, "Vintage Snap", job.lens.name, "Vintage Snap (${job.stock.name})", preview = print) { y0, n, into ->
+                DngWriter.write(dng, w, h, "Vintage Snap", "Vintage Snap", software(job), preview = print,
+                    description = describe(job, look), exif = dngExif(job, look)) { y0, n, into ->
                     g.readFloatRows(linTex, w, y0, n, into)
                     if (mask != null) {
                         val fb = into.asFloatBuffer()
@@ -659,24 +663,104 @@ class Developer(private val context: Context) {
         g.upload(tex, b.width, b.height, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, buf)
     }
 
+    // ---- what the camera was set to, as the tags real files carry (Vintage Click's PhotoMetadata) ----
+    private fun ascii(t: String) = t.replace('·', '-').replace('°', ' ').replace('×', 'x').filter { it.code in 32..126 }
+    private fun software(job: DevelopJob): String {
+        val v = runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull()
+        return ascii("Vintage Snap" + (v?.let { " $it" } ?: "") + " (${job.stock.name})")
+    }
+    private fun exifDate(job: DevelopJob) = SimpleDateFormat("yyyy:MM:dd HH:mm:ss", Locale.US).format(Date(if (job.shotAt > 0) job.shotAt else System.currentTimeMillis()))
+    private fun isoOf(job: DevelopJob) = Math.round(job.stock.iso * Math.pow(2.0, job.push.toDouble())).toInt().coerceIn(1, 65535)
+    /** The full record of the settings, plus what the development measured: the print's user comment. */
+    private fun record(job: DevelopJob, look: Look): String {
+        val j = runCatching { org.json.JSONObject(job.note) }.getOrElse { org.json.JSONObject() }
+        if (job.note.isNotEmpty()) j.put("developed", org.json.JSONObject()
+            .put("focusM", Math.round(look.focusM * 1000.0) / 1000.0))
+        // non-ASCII escaped: EXIF text is ASCII
+        return j.toString().map { if (it.code in 32..126) it.toString() else "\\u%04x".format(it.code) }.joinToString("")
+    }
+    private fun describe(job: DevelopJob, look: Look) = ascii("${job.lens.name}%s at f/%.1f, focused %.2f m, on %s%s".format(
+        if (job.filter.isNone) "" else " + " + job.filter.name,
+        job.fNumber, look.focusM, job.stock.name, if (job.push != 0) " (push %+d)".format(job.push) else ""))
+    /** An exposure time as EXIF writes it: 1/250, or 2/1 for long ones. */
+    private fun exposureFraction(t: Float): Pair<Long, Long> =
+        if (t <= 0f) 0L to 1L else if (t < 1f) 1L to Math.round(1.0 / t) else Math.round(t * 10.0) to 10L
+    private fun dec(v: Double, den: Long = 1000) = Math.round(v * den) to den
+
     private fun writeExif(f: File, job: DevelopJob, look: Look) {
-        // EXIF text is ASCII: the "·" in a lens name becomes "-".
-        fun ascii(t: String) = t.replace('·', '-').replace('°', ' ').filter { it.code in 32..126 }
         runCatching {
             val e = ExifInterface(f)
+            val l = job.lens
+            val date = exifDate(job)
             e.setAttribute(ExifInterface.TAG_MAKE, "Vintage Snap")
-            e.setAttribute(ExifInterface.TAG_LENS_MAKE, job.lens.name.substringBefore(' '))
-            e.setAttribute(ExifInterface.TAG_LENS_MODEL, ascii(job.lens.name))
-            e.setAttribute(ExifInterface.TAG_F_NUMBER, "%.1f".format(job.fNumber))
-            e.setAttribute(ExifInterface.TAG_FOCAL_LENGTH, "${job.lens.focalMM.toInt()}/1")
-            e.setAttribute(ExifInterface.TAG_IMAGE_DESCRIPTION, ascii("${job.lens.name}%s at f/%.1f, focused %.2f m, on %s%s".format(
-                if (job.filter.isNone) "" else " + " + job.filter.name,
-                job.fNumber, look.focusM, job.stock.name, if (job.push != 0) " (push %+d)".format(job.push) else "")))
-            // the frame's roll, number and label, as JSON (non-ASCII escaped: EXIF text is ASCII)
-            if (job.note.isNotEmpty()) e.setAttribute(ExifInterface.TAG_USER_COMMENT,
-                job.note.map { if (it.code in 32..126) it.toString() else "\\u%04x".format(it.code) }.joinToString(""))
+            e.setAttribute(ExifInterface.TAG_MODEL, "Vintage Snap")
+            e.setAttribute(ExifInterface.TAG_SOFTWARE, software(job))
+            e.setAttribute(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL.toString())   // developed upright
+            e.setAttribute(ExifInterface.TAG_DATETIME, date)
+            e.setAttribute(ExifInterface.TAG_DATETIME_ORIGINAL, date)
+            e.setAttribute(ExifInterface.TAG_DATETIME_DIGITIZED, date)
+            e.setAttribute(ExifInterface.TAG_IMAGE_DESCRIPTION, describe(job, look))
+            e.setAttribute(ExifInterface.TAG_LENS_MAKE, ascii(l.name.substringBefore(' ')))
+            e.setAttribute(ExifInterface.TAG_LENS_MODEL, ascii(l.name))
+            e.setAttribute(ExifInterface.TAG_LENS_SPECIFICATION, "%d/10,%d/10,%d/100,%d/100".format(
+                Math.round(l.focalMM * 10), Math.round(l.focalMM * 10), Math.round(l.maxAperture * 100), Math.round(l.maxAperture * 100)))
+            e.setAttribute(ExifInterface.TAG_F_NUMBER, "%.1f".format(Locale.US, job.fNumber))
+            e.setAttribute(ExifInterface.TAG_APERTURE_VALUE, "%d/1000".format(Math.round(2000 * kotlin.math.log2(job.fNumber))))
+            e.setAttribute(ExifInterface.TAG_MAX_APERTURE_VALUE, "%d/1000".format(Math.round(2000 * kotlin.math.log2(l.maxAperture))))
+            e.setAttribute(ExifInterface.TAG_FOCAL_LENGTH, "%d/10".format(Math.round(l.focalMM * 10)))
+            e.setAttribute(ExifInterface.TAG_FOCAL_LENGTH_IN_35MM_FILM, Math.round(l.focalMM).toString())
+            if (job.shutterSeconds > 0f) {
+                val (n, d) = exposureFraction(job.shutterSeconds)
+                e.setAttribute(ExifInterface.TAG_EXPOSURE_TIME, (n.toDouble() / d).toString())
+                e.setAttribute(ExifInterface.TAG_SHUTTER_SPEED_VALUE, "%d/1000".format(Math.round(-1000 * kotlin.math.log2(job.shutterSeconds))))
+            }
+            e.setAttribute(ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY, isoOf(job).toString())
+            e.setAttribute(ExifInterface.TAG_SENSITIVITY_TYPE, "3")                    // ISO speed: the roll as rated
+            e.setAttribute(ExifInterface.TAG_EXPOSURE_PROGRAM, "1")                    // manual
+            e.setAttribute(ExifInterface.TAG_METERING_MODE, "2")                       // centre-weighted average
+            e.setAttribute(ExifInterface.TAG_FLASH, "0")
+            e.setAttribute(ExifInterface.TAG_EXPOSURE_BIAS_VALUE, "%d/100".format(Math.round(job.exposureStops * 100)))
+            e.setAttribute(ExifInterface.TAG_SUBJECT_DISTANCE, "%d/1000".format(Math.round(look.focusM * 1000)))
+            e.setAttribute(ExifInterface.TAG_FILE_SOURCE, "1")                         // film scanner
+            e.setAttribute(ExifInterface.TAG_CUSTOM_RENDERED, "1")                     // developed and printed
+            // everything set on the camera, as JSON (the light table reads roll and frame back from it)
+            if (job.note.isNotEmpty()) e.setAttribute(ExifInterface.TAG_USER_COMMENT, record(job, look))
             e.saveAttributes()
+        }.onFailure { Trace.w("EXIF not written", it) }
+    }
+
+    /** The same, for the DNG's EXIF IFD. */
+    private fun dngExif(job: DevelopJob, look: Look): List<DngWriter.Tag> {
+        val l = job.lens; val d = DngWriter
+        val date = exifDate(job)
+        val t = ArrayList<DngWriter.Tag>()
+        if (job.shutterSeconds > 0f) {
+            val (n, den) = exposureFraction(job.shutterSeconds)
+            t += d.rationalTag(33434, n, den)                                                       // ExposureTime
+            t += d.srationalTag(37377, Math.round(-1000 * kotlin.math.log2(job.shutterSeconds)).toLong(), 1000)   // ShutterSpeedValue
         }
+        t += d.rationalTag(33437, Math.round(job.fNumber * 10.0), 10)                               // FNumber
+        t += d.shortTag(34850, 1)                                                                   // ExposureProgram: manual
+        t += d.shortTag(34855, isoOf(job))                                                          // ISO
+        t += d.shortTag(34864, 3)                                                                   // SensitivityType: ISO speed
+        t += d.bytesTag(36864, "0232".toByteArray())                                                // ExifVersion
+        t += d.asciiTag(36867, date); t += d.asciiTag(36868, date)                                  // DateTimeOriginal / Digitized
+        t += d.rationalTag(37378, Math.round(2000 * kotlin.math.log2(job.fNumber)).toLong(), 1000)  // ApertureValue
+        t += d.srationalTag(37380, Math.round(job.exposureStops * 100.0), 100)                      // ExposureBiasValue
+        t += d.rationalTag(37381, Math.round(2000 * kotlin.math.log2(l.maxAperture)).toLong(), 1000) // MaxApertureValue
+        t += d.rationalTag(37382, Math.round(look.focusM * 1000.0), 1000)                           // SubjectDistance
+        t += d.shortTag(37383, 2)                                                                   // MeteringMode: centre-weighted
+        t += d.shortTag(37385, 0)                                                                   // Flash: none
+        t += d.rationalTag(37386, Math.round(l.focalMM * 10.0), 10)                                 // FocalLength
+        if (job.note.isNotEmpty()) t += d.bytesTag(37510, "ASCII\u0000\u0000\u0000".toByteArray(Charsets.US_ASCII) + record(job, look).toByteArray(Charsets.US_ASCII))   // UserComment
+        t += d.bytesTag(41728, byteArrayOf(1))                                                      // FileSource: film scanner
+        t += d.shortTag(41985, 1)                                                                   // CustomRendered
+        t += d.shortTag(41989, Math.round(l.focalMM))                                               // FocalLengthIn35mmFilm
+        t += d.rationalTag(42034, Math.round(l.focalMM * 10.0), 10, Math.round(l.focalMM * 10.0), 10,
+            Math.round(l.maxAperture * 100.0), 100, Math.round(l.maxAperture * 100.0), 100)        // LensSpecification
+        t += d.asciiTag(42035, ascii(l.name.substringBefore(' ')))                                  // LensMake
+        t += d.asciiTag(42036, ascii(l.name))                                                       // LensModel
+        return t
     }
 
     /** Copies [f] into the gallery (Pictures/Vintage Snap) as [displayName]. */

@@ -737,6 +737,51 @@ class Body(app: Application) : AndroidViewModel(app) {
         Trace.i("light table: ${loaded.size} added (${read} read from their files), ${inGallery.size} prints in the gallery")
     }
 
+    /**
+     * Everything set on the camera for a frame, as it was at the shutter: written into the print
+     * and its DNG (EXIF user comment, as JSON). Only the app's own made-up names: never what a
+     * lens or film was inspired by. roll / frame / stock / push / bw / label stay at the top:
+     * the light table reads the frame back from them.
+     */
+    private fun shotRecord(entry: DarkroomEntry, lens: app.relens.optics.Lens, n: Float, fm: Float?, autoFocus: Boolean,
+                           shutterS: Float, shutterLabel: String, stock: app.relens.film.FilmStock, push: Int,
+                           filter: app.relens.optics.LensFilter, fx: Float, fy: Float, tilt: FloatArray, shift: FloatArray,
+                           stops: Float, recip: Float, framing: app.relens.camera.Framing, breathe: Float, fogLeft: Float,
+                           endKind: app.relens.film.RollEnds.Kind, shotAt: Long, afPoints: Int): org.json.JSONObject {
+        fun r(v: Float, d: Int = 3) = Math.round(v * Math.pow(10.0, d.toDouble())) / Math.pow(10.0, d.toDouble())
+        val ctx = getApplication<Application>()
+        val version = runCatching { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName }.getOrNull() ?: ""
+        val j = org.json.JSONObject()
+            .put("roll", entry.roll).put("frame", entry.frame).put("stock", entry.stock).put("push", push)
+            .put("bw", entry.bw).put("label", entry.label)
+        j.put("app", org.json.JSONObject().put("name", "Vintage Snap").put("version", version))
+        j.put("taken", java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssXXX", java.util.Locale.US).format(java.util.Date(shotAt)))
+        j.put("lens", org.json.JSONObject().put("name", lens.name).put("focalMM", r(lens.focalMM, 1))
+            .put("maxAperture", r(lens.maxAperture, 2)).put("minAperture", r(lens.minAperture, 1)))
+        j.put("aperture", r(n, 2))
+        j.put("shutter", org.json.JSONObject().put("dial", shutterLabel).put("seconds", r(shutterS, 6)))
+        j.put("film", org.json.JSONObject().put("name", stock.name).put("boxISO", stock.iso.toInt()).put("ratedEI", r(stock.iso * 2f.pow(push), 1))
+            .put("push", push).put("exposures", stock.exposures).put("blackAndWhite", stock.blackAndWhite))
+        j.put("focus", org.json.JSONObject().put("mode", if (autoFocus) "auto" else "manual")
+            .put("ringM", when { fm == null -> org.json.JSONObject.NULL; fm.isInfinite() -> "infinity"; else -> r(fm, 3) })
+            .put("pointX", r(fx)).put("pointY", r(fy)).put("rangefinderPoints", afPoints))
+        j.put("filter", if (filter.isNone) org.json.JSONObject.NULL else org.json.JSONObject().put("name", filter.name).put("stops", r(filter.stops, 2)))
+        when (lens.movement) {
+            is app.relens.optics.Movement.Tilt -> j.put("tiltDeg", org.json.JSONArray().put(r(tilt[0], 2)).put(r(tilt[1], 2)))
+            is app.relens.optics.Movement.Shift -> j.put("shiftMM", org.json.JSONArray().put(r(shift[0], 2)).put(r(shift[1], 2)))
+            else -> {}
+        }
+        j.put("exposure", org.json.JSONObject().put("stopsFromMeter", r(stops, 2)).put("reciprocityStops", r(recip, 2)))
+        j.put("capture", org.json.JSONObject().put("phoneCamera", framing.camera.id).put("crop", r(framing.crop * breathe, 4))
+            .put("focusBreathing", r(breathe, 4)).put("burstSuperRes", framing.superRes)
+            .put("mlUpres", if (models.upresReady()) mlUpres else 0).put("parallax", parallaxOn)
+            .put("dng", dngOut).put("cameraRaw", rawOut))
+        if (endKind != app.relens.film.RollEnds.Kind.None) j.put("rollEnd", org.json.JSONObject().put("kind", endKind.name)
+            .put("loadingLeft", r(fogLeft, 2)))
+        return j
+    }
+    private fun Float.roundToIntSafe() = if (isNaN()) 0 else Math.round(this)
+
     /** The light table's index: each print's note by MediaStore id, with the date it was last changed. */
     private fun indexFile() = File(getApplication<Application>().filesDir, "lighttable.json")
     private fun loadIndex(): HashMap<Long, org.json.JSONObject> {
@@ -971,6 +1016,10 @@ class Body(app: Application) : AndroidViewModel(app) {
         // the exposure at the shutter: the hero frame's metered brightness against the settings
         val stops = (rig.lastEV ?: rig.sceneEV.value)?.let { exposureStops(it) } ?: 0f
         val recip = reciprocity(shutterSeconds)
+        val shutterS = shutterSeconds
+        val shutterLabel = shutterSpeeds[shutterPos.roundToIntSafe().coerceIn(0, shutterSpeeds.size - 1)].first
+        val shotAt = System.currentTimeMillis()
+        val autoFocus = fm == null
         val moved = when (lens.movement) {
             is Movement.Tilt -> if (tiltX != 0f || tiltY != 0f) " · tilt %.0f°".format(kotlin.math.hypot(tiltX, tiltY)) else ""
             is Movement.Shift -> if (shiftX != 0f || shiftY != 0f) " · shift %.0f/%.0f mm".format(shiftX, shiftY) else ""
@@ -1039,8 +1088,9 @@ class Body(app: Application) : AndroidViewModel(app) {
                     filter = filter, crop = framing.crop * breathe, focalOverLong = framing.camera.focalMM / framing.camera.sensorLongMM,
                     // the sweep's distances, measured on this very frame
                     afSamples = swept, exposureStops = stops, saveDng = dngOut, reciprocity = recip,
-                    note = org.json.JSONObject().put("roll", entry.roll).put("frame", entry.frame).put("stock", entry.stock).put("push", push)
-                        .put("bw", entry.bw).put("label", entry.label).toString(),
+                    note = shotRecord(entry, lens, n, fm, autoFocus, shutterS, shutterLabel, stock, push, filter, fx, fy, tilt, shift,
+                        stops, recip, framing, breathe, fogLeft, endKind, shotAt, swept.size).toString(),
+                    shutterSeconds = shutterS, shotAt = shotAt,
                     upres = if (models.upresReady()) mlUpres else 0, upresModel = models.upresFile,
                     rollEnd = endKind, rollSeed = rollNumber * 1_000_003L + frame, rollEndAmount = fogLeft))
                 // every autofocus frame teaches the focus calibration: ARCore's measure fully, Metric3D's a third

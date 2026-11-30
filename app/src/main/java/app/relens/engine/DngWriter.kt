@@ -36,6 +36,15 @@ object DngWriter {
     private const val HEADROOM = 2
 
     private class Entry(val tag: Int, val type: Int, val count: Int, var data: ByteArray)
+
+    /** An EXIF tag for the DNG's EXIF IFD, built with [ascii] / [rational] / ... below. */
+    class Tag internal constructor(val tag: Int, val type: Int, val count: Int, val data: ByteArray)
+    fun asciiTag(tag: Int, s: String) = ascii(s).let { Tag(tag, ASCII, it.size, it) }
+    fun shortTag(tag: Int, vararg v: Int) = Tag(tag, SHORT, v.size, shorts(*v))
+    /** Unsigned rationals as exact fractions (num, den pairs). */
+    fun rationalTag(tag: Int, vararg nd: Long) = Tag(tag, RATIONAL, nd.size / 2, le(nd.size * 4).apply { nd.forEach { putInt(it.toInt()) } }.array())
+    fun srationalTag(tag: Int, vararg nd: Long) = Tag(tag, SRATIONAL, nd.size / 2, le(nd.size * 4).apply { nd.forEach { putInt(it.toInt()) } }.array())
+    fun bytesTag(tag: Int, v: ByteArray) = Tag(tag, 7, v.size, v)          // UNDEFINED
     private const val BYTE = 1; private const val ASCII = 2; private const val SHORT = 3; private const val LONG = 4
     private const val RATIONAL = 5; private const val SRATIONAL = 10
     private fun le(n: Int) = ByteBuffer.allocate(n).order(ByteOrder.LITTLE_ENDIAN)
@@ -71,6 +80,7 @@ object DngWriter {
     }
 
     fun write(file: File, w: Int, h: Int, make: String, model: String, software: String, preview: Bitmap? = null,
+              description: String = "", exif: List<Tag> = emptyList(),
               rows: (y0: Int, count: Int, into: ByteBuffer) -> Unit) {
         val stripCount = (h + STRIP - 1) / STRIP
         val stripBytes = IntArray(stripCount) { minOf(STRIP, h - it * STRIP) * w * 6 }
@@ -99,10 +109,12 @@ object DngWriter {
             add(274, SHORT, 1, shorts(1))                              // upright already
             add(277, SHORT, 1, shorts(3)); add(278, LONG, 1, longs(th)); add(279, LONG, 1, longs(thumb.size)); add(284, SHORT, 1, shorts(1))
             ascii(305, software); ascii(306, date)
+            if (description.isNotEmpty()) ascii(270, description)
+            if (exif.isNotEmpty()) add(34665, LONG, 1, longs(0))      // the EXIF IFD: filled in below
             add(330, LONG, if (jpeg != null) 2 else 1, ByteArray(if (jpeg != null) 8 else 4))   // SubIFDs: filled in below
             add(50706, BYTE, 4, byteArrayOf(1, 4, 0, 0))               // DNGVersion
             add(50707, BYTE, 4, byteArrayOf(1, 1, 0, 0))               // DNGBackwardVersion: integer LinearRaw reads from 1.1 on
-            ascii(50708, "$make $model")                                // UniqueCameraModel
+            ascii(50708, if (model.startsWith(make)) model else "$make $model")   // UniqueCameraModel
             // ColorMatrix1: XYZ (D65) -> the data's space, linear sRGB.
             add(50721, SRATIONAL, 9, srational(3.2406f, -1.5372f, -0.4986f, -0.9689f, 1.8758f, 0.0415f, 0.0557f, -0.2040f, 1.0570f))
             add(50728, RATIONAL, 3, rational(1f, 1f, 1f))              // AsShotNeutral: already balanced
@@ -134,13 +146,18 @@ object DngWriter {
             add(50970, LONG, 1, longs(2))                              // PreviewColorSpace: 2 = sRGB (1 is gray gamma 2.2)
         } }
 
-        // where everything goes: header, IFD 0, the raw IFD, the preview IFD, thumbnail, preview JPEG, pixels
+        // ---- the EXIF IFD: the shot's settings ----
+        val ex = if (exif.isEmpty()) null else Ifd().apply { for (t in exif) add(t.tag, t.type, t.count, t.data) }
+
+        // where everything goes: header, IFD 0, the raw IFD, the preview IFD, the EXIF IFD, thumbnail, preview JPEG, pixels
         val at0 = 8
         val atRaw = at0 + ifd0.size(); val atPrev = atRaw + raw.size()
-        val atThumb = atPrev + (prev?.size() ?: 0)
+        val atEx = atPrev + (prev?.size() ?: 0)
+        val atThumb = atEx + (ex?.size() ?: 0)
         val atJpeg = atThumb + thumb.size + (thumb.size and 1)
         val atPix = atJpeg + (jpeg?.let { it.size + (it.size and 1) } ?: 0)
         ifd0.set(273, longs(atThumb))
+        if (ex != null) ifd0.set(34665, longs(atEx))
         ifd0.set(330, if (prev != null) longs(atRaw, atPrev) else longs(atRaw))
         prev?.set(273, longs(atJpeg))
         val offsets = IntArray(stripCount); var o = atPix
@@ -152,6 +169,7 @@ object DngWriter {
             out.write(ifd0.bytes(at0, 0))
             out.write(raw.bytes(atRaw, 0))
             prev?.let { out.write(it.bytes(atPrev, 0)) }
+            ex?.let { out.write(it.bytes(atEx, 0)) }
             out.write(thumb); if (thumb.size and 1 == 1) out.write(0)
             jpeg?.let { out.write(it); if (it.size and 1 == 1) out.write(0) }
             writePixels(out, w, h, rows)
