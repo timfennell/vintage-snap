@@ -158,7 +158,9 @@ fun LightTableScreen(body: Body, onBack: () -> Unit, openBench: () -> Unit, init
             // or a new one arrives, the view follows it. A new frame brings you back to it.
             val newest = body.darkroom.firstOrNull()
             androidx.compose.runtime.LaunchedEffect(newest) { centred = false }
-            androidx.compose.runtime.LaunchedEffect(strips.size, newest, newest?.preview, wPx, hPx) {
+            // (keyed on whether it's developed, not on its picture: reading that here would rebuild the
+            // table each time a thumbnail arrives)
+            androidx.compose.runtime.LaunchedEffect(strips.size, newest, newest?.done, wPx, hPx) {
                 if (centred || strips.isEmpty()) return@LaunchedEffect
                 // where the newest frame lies (the last of the latest day, if it isn't found)
                 var at: Offset? = null
@@ -167,6 +169,9 @@ fun LightTableScreen(body: Body, onBack: () -> Unit, openBench: () -> Unit, init
                 pan = Offset(wPx / 2f, hPx / 2f) - c * scale
             }
 
+            // the gestures read the latest layout without restarting (a restart mid-tap loses the tap)
+            val hitStrips = androidx.compose.runtime.rememberUpdatedState(strips)
+            val hitRects = androidx.compose.runtime.rememberUpdatedState(stripRects.toList())
             Canvas(Modifier.fillMaxSize()
                 .pointerInput(Unit) {
                     detectTransformGestures { centroid, panBy, zoom, _ ->
@@ -177,7 +182,7 @@ fun LightTableScreen(body: Body, onBack: () -> Unit, openBench: () -> Unit, init
                         scale = ns
                     }
                 }
-                .pointerInput(strips) {
+                .pointerInput(wPx, hPx) {
                     detectTapGestures(
                         onDoubleTap = { p ->
                             val ns = if (scale < 2f) 3f else 1f
@@ -186,15 +191,15 @@ fun LightTableScreen(body: Body, onBack: () -> Unit, openBench: () -> Unit, init
                         },
                         onTap = { p ->
                             val q = toSheet(p)
-                            for ((i, st) in strips.withIndex()) {
-                                val r = stripRect(i, st.size)
+                            for ((i, st) in hitStrips.value.withIndex()) {
+                                val r = hitRects.value[i]
                                 for ((j, e) in st.withIndex()) if (e.done && frameRect(r, j).contains(q)) { viewing = e; return@detectTapGestures }
                             }
                         },
                         onLongPress = { p ->
                             val q = toSheet(p)
-                            for ((i, st) in strips.withIndex()) {
-                                val r = stripRect(i, st.size)
+                            for ((i, st) in hitStrips.value.withIndex()) {
+                                val r = hitRects.value[i]
                                 for ((j, e) in st.withIndex()) if (frameRect(r, j).inflate(2f * mm).contains(q)) { body.toggleMark(e); return@detectTapGestures }
                             }
                         })
