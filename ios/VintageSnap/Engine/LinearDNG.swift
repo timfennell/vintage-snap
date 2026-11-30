@@ -31,6 +31,17 @@ enum LinearDNG {
     private static func asciiBytes(_ s: String) -> [UInt8] { Array(s.utf8.filter { $0 >= 32 && $0 < 127 }) + [0] }
     private static func srational(_ v: [Float]) -> [UInt8] { v.flatMap { le32(UInt32(bitPattern: Int32(($0 * 10000).rounded()))) + le32(10000) } }
 
+    /// An EXIF tag for the DNG's EXIF IFD (Android 10e95c9 DngWriter.Tag).
+    struct Tag {
+        fileprivate let tag: UInt16, type: UInt16, count: Int, data: [UInt8]
+        static func ascii(_ tag: UInt16, _ s: String) -> Tag { let b = LinearDNG.asciiBytes(s); return Tag(tag: tag, type: 2, count: b.count, data: b) }
+        static func short(_ tag: UInt16, _ v: [Int]) -> Tag { Tag(tag: tag, type: 3, count: v.count, data: LinearDNG.shorts(v)) }
+        /// Unsigned rationals as exact fractions (num, den pairs).
+        static func rational(_ tag: UInt16, _ nd: [Int]) -> Tag { Tag(tag: tag, type: 5, count: nd.count / 2, data: nd.flatMap { LinearDNG.le32(UInt32(truncatingIfNeeded: $0)) }) }
+        static func srational(_ tag: UInt16, _ nd: [Int]) -> Tag { Tag(tag: tag, type: 10, count: nd.count / 2, data: nd.flatMap { LinearDNG.le32(UInt32(bitPattern: Int32(truncatingIfNeeded: $0))) }) }
+        static func bytes(_ tag: UInt16, _ v: [UInt8]) -> Tag { Tag(tag: tag, type: 7, count: v.count, data: v) }   // UNDEFINED
+    }
+
     /// An IFD's entries; laid out once the places of everything are known.
     private struct Ifd {
         var entries: [Entry] = []
@@ -58,8 +69,9 @@ enum LinearDNG {
 
     /// `mask`: a roll end, applied to the linear picture as to the print (Android 0.1.22).
     /// `preview`: the finished print (after the roll end), for the thumbnail and the JPEG preview.
+    /// `description` and `exif`: the shot's settings (ShotRecord), in IFD 0 and an EXIF IFD.
     static func write(_ tex: MTLTexture, to url: URL, mask: RollEnds.Mask? = nil, preview: CGImage? = nil,
-                      make: String, model: String, software: String) throws {
+                      make: String, model: String, software: String, description: String = "", exif: [Tag] = [], serial: String = "") throws {
         let w = tex.width, h = tex.height
         let stripCount = (h + strip - 1) / strip
         let stripBytes = (0..<stripCount).map { min(strip, h - $0 * strip) * w * 6 }
@@ -94,10 +106,13 @@ enum LinearDNG {
         ifd0.add(274, SHORT, 1, shorts([1]))                                  // upright already
         ifd0.add(277, SHORT, 1, shorts([3])); ifd0.add(278, LONG, 1, longs([th])); ifd0.add(279, LONG, 1, longs([thumb.count])); ifd0.add(284, SHORT, 1, shorts([1]))
         ifd0.ascii(305, software); ifd0.ascii(306, date)
+        if !description.isEmpty { ifd0.ascii(270, description) }
+        if !exif.isEmpty { ifd0.add(34665, LONG, 1, longs([0])) }            // the EXIF IFD: below
         ifd0.add(330, LONG, jpeg != nil ? 2 : 1, [UInt8](repeating: 0, count: jpeg != nil ? 8 : 4))   // SubIFDs: below
         ifd0.add(50706, BYTE, 4, [1, 4, 0, 0])                                // DNGVersion
         ifd0.add(50707, BYTE, 4, [1, 1, 0, 0])                                // DNGBackwardVersion: integer LinearRaw reads from 1.1 on
-        ifd0.ascii(50708, "\(make) \(model)")                                  // UniqueCameraModel
+        ifd0.ascii(50708, model.hasPrefix(make) ? model : "\(make) \(model)") // UniqueCameraModel
+        if !serial.isEmpty { ifd0.ascii(50735, serial) }                     // CameraSerialNumber
         // ColorMatrix1: XYZ (D65) -> the data's space, linear sRGB
         ifd0.add(50721, SRATIONAL, 9, srational([3.2406, -1.5372, -0.4986, -0.9689, 1.8758, 0.0415, 0.0557, -0.2040, 1.0570]))
         ifd0.add(50728, RATIONAL, 3, srational([1, 1, 1]))                    // AsShotNeutral: already balanced
@@ -130,10 +145,16 @@ enum LinearDNG {
             prev = p
         }
 
-        // where everything goes: header, IFD 0, the raw IFD, the preview IFD, thumbnail, preview JPEG, pixels
+        // ---- the EXIF IFD: the shot's settings ----
+        var ex: Ifd? = nil
+        if !exif.isEmpty { var e = Ifd(); for t in exif { e.add(t.tag, t.type, t.count, t.data) }; ex = e }
+
+        // where everything goes: header, IFD 0, the raw IFD, the preview IFD, the EXIF IFD, thumbnail, preview JPEG, pixels
         let at0 = 8
         let atRaw = at0 + ifd0.size, atPrev = atRaw + raw.size
-        let atThumb = atPrev + (prev?.size ?? 0)
+        let atEx = atPrev + (prev?.size ?? 0)
+        let atThumb = atEx + (ex?.size ?? 0)
+        if ex != nil { ifd0.set(34665, longs([atEx])) }
         let atJpeg = atThumb + thumb.count + (thumb.count & 1)
         let atPix = atJpeg + (jpeg.map { $0.count + ($0.count & 1) } ?? 0)
         ifd0.set(273, longs([atThumb]))
@@ -147,6 +168,7 @@ enum LinearDNG {
         out += ifd0.bytes(at: at0, next: 0)
         out += raw.bytes(at: atRaw, next: 0)
         if let p = prev { out += p.bytes(at: atPrev, next: 0) }
+        if let e = ex { out += e.bytes(at: atEx, next: 0) }
         out += thumb; if thumb.count & 1 == 1 { out.append(0) }
         if let j = jpeg { out += j; if j.count & 1 == 1 { out.append(0) } }
         guard out.count == atPix else { throw NSError(domain: "LinearDNG", code: 1, userInfo: [NSLocalizedDescriptionKey: "layout off"]) }

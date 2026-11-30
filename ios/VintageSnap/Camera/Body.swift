@@ -599,6 +599,45 @@ final class BodyModel: ObservableObject {
 
     // MARK: the shutter
 
+    /// Everything set on the camera for this frame, as it is at the shutter (Android 10e95c9 shotRecord).
+    private func shotRecord(roll r: Int, frame f: Int, label: String, framing fr: Framing, breathe: Float, stops: Float,
+                            fogLeft: Float, endKind: RollEnds.Kind) -> ShotRecord {
+        typealias J = JSONValue
+        let t = shutterSeconds, n = fNumber, fm = focusM
+        let dial = shutterSpeeds[min(max(Int(shutterPos.rounded()), 0), shutterSpeeds.count - 1)].label
+        let iso8601: DateFormatter = { let d = DateFormatter(); d.locale = Locale(identifier: "en_US_POSIX"); d.dateFormat = "yyyy-MM-dd'T'HH:mm:ssXXXXX"; return d }()
+        let now = Date()
+        #if targetEnvironment(macCatalyst)
+        let parallax = false
+        #else
+        let parallax = parallaxOn
+        #endif
+        var kv: [(String, J)] = [
+            ("roll", .int(r)), ("frame", .int(f)), ("stock", .str(stock.name)), ("push", .int(push)), ("bw", .bool(stock.blackAndWhite)), ("label", .str(label)),
+            ("app", .obj([("name", .str("Vintage Snap")), ("version", .str(ShotRecord.appVersion))])),
+            ("taken", .str(iso8601.string(from: now))),
+            ("lens", .obj([("name", .str(lens.name)), ("focalMM", .r(lens.focalMM, 1)), ("maxAperture", .r(lens.maxAperture, 2)), ("minAperture", .r(lens.minAperture, 1))])),
+            ("aperture", .r(n, 2)),
+            ("shutter", .obj([("dial", .str(dial)), ("seconds", .r(t, 6))])),
+            ("film", .obj([("name", .str(stock.name)), ("boxISO", .int(Int(stock.iso))), ("ratedEI", .r(ratedEI, 1)), ("push", .int(push)),
+                           ("exposures", .int(stock.exposures)), ("blackAndWhite", .bool(stock.blackAndWhite))])),
+            // rangefinderPoints is added when the sweep's samples come in
+            ("focus", .obj([("mode", .str(fm == nil ? "auto" : "manual")), ("ringM", fm == nil ? .null : (fm!.isInfinite ? .str("infinity") : .r(fm!, 3))),
+                            ("pointX", .r(focusX)), ("pointY", .r(focusY))])),
+            ("filter", filter.group == "none" ? .null : .obj([("name", .str(filter.name)), ("stops", .r(filter.stops, 2))])),
+        ]
+        if lens.tiltRange != nil { kv.append(("tiltDeg", .arr([.r(tiltX, 2), .r(tiltY, 2)]))) }
+        if lens.shiftRange != nil { kv.append(("shiftMM", .arr([.r(shiftX, 2), .r(shiftY, 2)]))) }
+        kv.append(("exposure", .obj([("stopsFromMeter", .r(stops, 2)), ("reciprocityStops", .r(reciprocity(t), 2))])))
+        kv.append(("capture", .obj([("phoneCamera", .str(fr.camera.id)), ("crop", .r(fr.crop * breathe, 4)), ("focusBreathing", .r(breathe, 4)),
+                                    ("burstSuperRes", .bool(fr.superRes)), ("mlUpres", .int(upresInUse)), ("parallax", .bool(parallax)),
+                                    ("dng", .bool(dngOut)), ("cameraRaw", .bool(rawOut))])))
+        if endKind != .none { kv.append(("rollEnd", .obj([("kind", .str(endKind == .firstFrame ? "FirstFrame" : "Tail")), ("loadingLeft", .r(fogLeft, 2))]))) }
+        return ShotRecord(json: .obj(kv), lensName: lens.name, focalMM: lens.focalMM, maxAperture: lens.maxAperture,
+                          fNumber: n, shutterSeconds: t, ratedISO: Int(ratedEI.rounded()), exposureStops: stops,
+                          stockName: stock.name, push: push, filterName: filter.group == "none" ? nil : filter.name, taken: now)
+    }
+
     func shoot() {
         if busy { return }
         // the end of the roll: a fresh one of the same stock and rating, this frame its first (Android 0.1.16)
@@ -655,7 +694,9 @@ final class BodyModel: ObservableObject {
             : (rollExtra > 0 && f == stock.exposures + rollExtra && (r * 31 + f) % 5 < 3 ? .tail : .none)
         let endSeed = Int64(r) * 1_000_003 + Int64(f), endBW = stock.blackAndWhite
         if framesLeft <= 0 { rollEnded = true }           // the crank stops: the film's run out
-        let wantDng = dngOut, wantRaw = rawOut, stockName = stock.name, lensName = lens.name, rated = push
+        let wantDng = dngOut, wantRaw = rawOut, rated = push
+        var shot = shotRecord(roll: r, frame: f, label: label, framing: fr, breathe: breathe, stops: job.exposureStops,
+                              fogLeft: fogLeft, endKind: endKind)
         var info = PrintInfo(roll: r, frame: f, label: label, stock: stock.name, bw: stock.blackAndWhite, source: jpeg.path, crop: fr.crop)
         // the ring as set (infinity as -1; nil: autofocus) and where the phone's lens stood
         info.focusM = focusM.map { $0.isInfinite ? -1 : $0 }
@@ -671,19 +712,23 @@ final class BodyModel: ObservableObject {
         }
         let develop: @Sendable ([FocusSample]) -> Void = { samples in
           Task.detached(priority: .userInitiated) {
-            var job = job
+            var job = job, shot = shot
             job.focusSamples = samples
+            if case .obj(var kv) = shot.json, let i = kv.firstIndex(where: { $0.0 == "focus" }), case .obj(var fk) = kv[i].1 {
+                fk.append(("rangefinderPoints", .int(samples.count))); kv[i].1 = .obj(fk); shot.json = .obj(kv)
+            }
             do {
                 let res = try Self.developer.develop(job)
-                let note = PrintNote(roll: r, frame: f, stock: info.stock, label: label, bw: info.bw, push: rated)
+                shot.developedM = 1 / max(res.focusD, 1e-3)
                 let mask = endKind == .none ? nil
                     : RollEnds.Mask(kind: endKind, w: res.print.width, h: res.print.height, seed: endSeed, bw: endBW, amount: fogLeft)
-                let (img, url) = try Self.savePrint(res.print, roll: r, frame: f, note: note, lens: lensName, mask: mask)
+                let (img, url) = try Self.savePrint(res.print, roll: r, frame: f, shot: shot, mask: mask)
                 Self.dumpForChecks(res, negative: negative)
                 try? JSONEncoder().encode(info).write(to: url.deletingPathExtension().appendingPathExtension("json"))
                 if wantDng {
                     try? LinearDNG.write(res.linear, to: url.deletingPathExtension().appendingPathExtension("dng"), mask: mask, preview: img,
-                                         make: "Vintage Snap", model: lensName, software: "Vintage Snap (\(stockName))")
+                                         make: CameraModel.ohiKorS3.make, model: CameraModel.ohiKorS3.model, software: shot.software,
+                                         description: shot.description, exif: shot.dngTags, serial: CameraModel.ohiKorS3.serial)
                 }
                 var assetID: String? = nil
                 #if !targetEnvironment(macCatalyst)
@@ -852,7 +897,7 @@ final class BodyModel: ObservableObject {
         return d
     }
 
-    nonisolated private static func savePrint(_ tex: MTLTexture, roll: Int, frame: Int, note: PrintNote, lens: String,
+    nonisolated private static func savePrint(_ tex: MTLTexture, roll: Int, frame: Int, shot: ShotRecord,
                                               mask: RollEnds.Mask? = nil) throws -> (CGImage, URL) {
         let w = tex.width, h = tex.height
         var px = [Float16](repeating: 0, count: w * h * 4)
@@ -867,7 +912,7 @@ final class BodyModel: ObservableObject {
         guard let image = img else { throw NSError(domain: "BodyModel", code: 1) }
         let url = printsDir.appendingPathComponent(String(format: "VINTAGESNAP_R%03d_F%02d.jpg", roll, frame))
         guard let dest = CGImageDestinationCreateWithURL(url as CFURL, UTType.jpeg.identifier as CFString, 1, nil) else { throw NSError(domain: "BodyModel", code: 2) }
-        var props = note.properties(taken: Date(), lens: lens)
+        var props = shot.printProperties
         props[kCGImageDestinationLossyCompressionQuality] = 0.92
         CGImageDestinationAddImage(dest, image, props as CFDictionary)
         CGImageDestinationFinalize(dest)

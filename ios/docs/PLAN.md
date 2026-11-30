@@ -303,6 +303,22 @@ No iOS release until the interface matches Android's. Gaps found against Android
 
 ## Tracking Android
 
+**Android 10e95c9 (ported 2026-11-29):** the shot record (Camera/ShotRecord.swift, built in
+BodyModel.shotRecord at the shutter): ordered JSON with roll/frame/stock/push/bw/label at the top,
+then app, taken, lens, aperture, shutter, film, focus (rangefinderPoints added when the sweep's
+samples arrive), filter, tilt/shift, exposure, capture, rollEnd, and developed.focusM at
+development; non-ASCII \u-escaped. The print's EXIF mirrors VC's PhotoMetadata (Make/Model
+"Vintage Snap", Software with version and film, the dates, ImageDescription, lens tags, aperture,
+focal, exposure time, ISO as rated, the fixed program/metering/flash/file-source/rendered values,
+bias, subject distance, Orientation 1, the record in UserComment). The DNG gains ImageDescription
+and an EXIF IFD with the same tags as exact fractions; UniqueCameraModel is just "Vintage Snap".
+DevelopJob is unchanged (iOS writes EXIF in BodyModel, so the record carries the shutter time and
+shot time). Checked on the Mac with exiftool: every tag as specified; the DNG validates.
+Android 2f1022e: the body is the Ohi Kor S3 (1977, serial 7704318), `CameraModel.ohiKorS3` beside
+VC's S2 (an extension; VC's files stay as vendored): Make "Ohi Kor", Model "S3", BodySerialNumber
+in the print; the DNG's Make/Model, UniqueCameraModel "Ohi Kor S3", CameraSerialNumber (50735) and
+BodySerialNumber (42033) in its EXIF IFD; a "camera" entry in the record, before "developed".
+
 **Android a6200cb (ported 2026-11-29):** light table thumbnails in Caches/thumbs (Camera/Thumbs.swift):
 small/medium/large (384/1024/2048 px) JPEGs per print, keyed by Photos asset (or the print's file
 and its date on the Mac), made on two background workers, newest request first, dropped if not
