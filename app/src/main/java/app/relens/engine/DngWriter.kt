@@ -131,7 +131,7 @@ object DngWriter {
             add(262, SHORT, 1, shorts(6))                              // YCbCr
             add(273, LONG, 1, longs(0)); add(277, SHORT, 1, shorts(3)); add(278, LONG, 1, longs(src.height)); add(279, LONG, 1, longs(j.size))
             add(284, SHORT, 1, shorts(1))
-            add(50970, SHORT, 1, shorts(1))                            // PreviewColorSpace: sRGB
+            add(50970, LONG, 1, longs(2))                              // PreviewColorSpace: 2 = sRGB (1 is gray gamma 2.2)
         } }
 
         // where everything goes: header, IFD 0, the raw IFD, the preview IFD, thumbnail, preview JPEG, pixels
