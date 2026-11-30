@@ -198,6 +198,9 @@ fun CameraScreen(body: Body, haptics: Haptics, openBag: () -> Unit, openFilm: ()
                 val breathe by animateFloatAsState(body.breathing(framing?.crop ?: 1f, liveD),
                     androidx.compose.animation.core.spring(dampingRatio = 1f, stiffness = 120f), label = "breathing")
                 Finder(body, framing?.crop ?: 1f, Modifier.fillMaxSize()
+                    // the split-image spot and microprism collar at the centre: part of the focusing
+                    // screen, so outside the view's transform (the picture breathes and turns; the glass doesn't)
+                    .splitPrism(prismShift, lens.focalMM, lens.maxAperture)
                     .graphicsLayer {
                         // The shift lens's perspective, live (the print gets the same turn in the shader).
                         rotationX = -Math.toDegrees(shiftView[0].toDouble()).toFloat()
@@ -208,8 +211,6 @@ fun CameraScreen(body: Body, haptics: Haptics, openBag: () -> Unit, openFilm: ()
                     }
                     // the lens's blur, live: depth of field from the live depth map, and a tilt's plane
                     // (the depth's blur only while the DOF lever is held: live, it lags and jumps)
-                    // the split-image spot and microprism collar at the centre
-                    .splitPrism(prismShift, lens.focalMM, lens.maxAperture)
                     .lensBlur(liveDepth?.takeIf { body.dofPreview }, framing?.crop ?: 1f,
                         if (lens.movement is Movement.Tilt) Movements.tiltDioptres(lens, floatArrayOf(body.tiltX, body.tiltY)) else floatArrayOf(0f, 0f),
                         body.focusX, body.focusY, body.finderFocusD, lens.focalMM, body.fNumber)
