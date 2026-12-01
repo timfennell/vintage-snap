@@ -361,6 +361,7 @@ private fun Credits() {
         Text("CREDITS", color = Palette.cream, fontSize = 13.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
         Text("Vintage Snap $version · an Ohi Kor S3 · free software under GPL-3.0. Lens, film and camera makers' names are fictional.",
             color = Palette.dim, fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp, bottom = 6.dp))
+        Text("Relensed images are computational photographs and may be flagged by AI detectors", color = Palette.cream, fontSize = 11.sp, modifier = Modifier.padding(bottom = 6.dp))
         for ((name, what, url) in credits) {
             Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp)).clickable { runCatching { uri.openUri(url) } }.padding(vertical = 6.dp)) {
                 Text(name, color = Palette.amber, fontSize = 12.sp, fontWeight = FontWeight.Bold)

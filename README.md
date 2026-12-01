@@ -229,6 +229,8 @@ phones. `docs/PLAN.md` holds the design notes.
 
 ## Credits and licences
 
+Relensed images are computational photographs and may be flagged by AI detectors.
+
 - Lenses, film stocks, filters, sounds, the lens and film shaders and the
   icon come from [Vintage Click](https://github.com/timfennell/vintage-click)
   (GPL-3.0). Lens and film makers' names are fictional.
