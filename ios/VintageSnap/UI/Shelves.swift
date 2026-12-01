@@ -313,6 +313,8 @@ struct CreditsCard: View {
             Text("CREDITS").font(.custom("Jost", size: 13).weight(.bold)).kerning(1).foregroundColor(Palette.cream)
             Text("Vintage Snap \(ShotRecord.appVersion) · an \(CameraModel.ohiKorS3.fullName) · free software under GPL-3.0. Lens, film and camera makers' names are fictional.")
                 .font(.custom("Jost", size: 11)).foregroundColor(Palette.dim).fixedSize(horizontal: false, vertical: true)
+            Text("Relensed images are computational photographs and may be flagged by AI detectors")
+                .font(.custom("Jost", size: 11)).foregroundColor(Palette.cream).fixedSize(horizontal: false, vertical: true)
             ForEach(Self.entries, id: \.0) { name, what, url in
                 Button { if let u = URL(string: url) { openURL(u) } } label: {
                     VStack(alignment: .leading, spacing: 1) {

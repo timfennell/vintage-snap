@@ -41,4 +41,6 @@ realesr-general-x4v3 (BSD-3-Clause, `licenses/Real-ESRGAN-BSD-3-Clause.txt`), co
 
 ## Licence
 
+Relensed images are computational photographs and may be flagged by AI detectors
+
 GPL-3.0 (`LICENSE`). Jost is under the SIL Open Font License (`licenses/Jost-OFL.txt`).
